@@ -2,8 +2,13 @@ use super::*;
 use rmcp::{
     ErrorData, ServerHandler,
     handler::server::{tool::Extension, wrapper::Parameters},
-    model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig},
-    schemars, tool, tool_handler, tool_router,
+    model::{
+        CallToolResult, ContentBlock, ListToolsResult, PaginatedRequestParams, ServerCapabilities,
+        ServerConfig,
+    },
+    schemars,
+    service::RequestContext,
+    tool, tool_handler, tool_router,
     transport::streamable_http_server::{
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
     },
@@ -34,6 +39,8 @@ pub enum TokenAction {
     Issue {
         #[arg(long)]
         person: String,
+        #[arg(long)]
+        admin: bool,
     },
     #[command(about = "토큰을 바로 끊습니다")]
     Revoke {
@@ -48,6 +55,8 @@ pub enum TokenAction {
 struct Holder {
     sha256: String,
     issued: String,
+    #[serde(default)]
+    admin: bool,
 }
 
 type Holders = BTreeMap<String, Holder>;
@@ -78,7 +87,7 @@ pub fn command(c: &Config, action: Action) -> Result<Value> {
 fn token(state: &Path, action: TokenAction) -> Result<Value> {
     let mut holders = load(state)?;
     match action {
-        TokenAction::Issue { person } => {
+        TokenAction::Issue { person, admin } => {
             if !author_name(&person) {
                 return Err(remedy::advised(
                     format!("토큰을 받을 사람의 이름으로 쓸 수 없습니다: {person:?}"),
@@ -94,11 +103,14 @@ fn token(state: &Path, action: TokenAction) -> Result<Value> {
                     Holder {
                         sha256: digest(&token),
                         issued: issued.clone(),
+                        admin,
                     },
                 )
                 .is_some();
             storage::write_json(&tokens_path(state), &holders)?;
-            Ok(json!({"person": person, "token": token, "issued": issued, "replaced": replaced}))
+            Ok(
+                json!({"person": person, "token": token, "issued": issued, "admin": admin, "replaced": replaced}),
+            )
         }
         TokenAction::Revoke { person } => {
             if holders.remove(&person).is_none() {
@@ -114,7 +126,7 @@ fn token(state: &Path, action: TokenAction) -> Result<Value> {
         TokenAction::List => Ok(json!({
             "holders": holders
                 .iter()
-                .map(|(person, h)| json!({"person": person, "issued": h.issued}))
+                .map(|(person, h)| json!({"person": person, "issued": h.issued, "admin": h.admin}))
                 .collect::<Vec<_>>()
         })),
     }
@@ -134,15 +146,49 @@ fn author_name(person: &str) -> bool {
 }
 
 #[derive(Clone)]
-struct Person(String);
+struct Person {
+    name: String,
+    admin: bool,
+}
 
-fn holder_of(state: &Path, header: Option<&str>) -> Option<String> {
+fn holder_of(state: &Path, header: Option<&str>) -> Option<Person> {
     let wanted = digest(header?.strip_prefix("Bearer ")?.trim());
     load(state)
         .ok()?
         .into_iter()
         .find(|(_, h)| h.sha256 == wanted)
-        .map(|(person, _)| person)
+        .map(|(name, h)| Person {
+            name,
+            admin: h.admin,
+        })
+}
+
+const ADMIN_TOOLS: [&str; 4] = [
+    "wiki_disable",
+    "wiki_enable",
+    "wiki_proposals",
+    "wiki_conflicts",
+];
+
+#[derive(Serialize, Deserialize)]
+struct Disabled {
+    by: String,
+    at: String,
+    reason: String,
+}
+
+type DisabledList = BTreeMap<String, Disabled>;
+
+fn disabled_path(state: &Path) -> PathBuf {
+    state.join("rocky-disabled.json")
+}
+
+fn disabled(state: &Path) -> Result<DisabledList> {
+    match fs::read(disabled_path(state)) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(DisabledList::new()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -196,12 +242,39 @@ struct ReceiptRequest {
     receipt: String,
 }
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct DisableRequest {
+    #[schemars(description = "찾기에서 뺄 문서 경로(wiki/….md) 또는 문단 번호(p-…)")]
+    target: String,
+    #[schemars(description = "빼는 이유")]
+    reason: String,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct EnableRequest {
+    #[schemars(description = "찾기에 되돌릴 문서 경로 또는 문단 번호")]
+    target: String,
+}
+
 fn person_of(parts: &axum::http::request::Parts) -> Result<String, ErrorData> {
     parts
         .extensions
         .get::<Person>()
-        .map(|p| p.0.clone())
+        .map(|p| p.name.clone())
         .ok_or_else(|| ErrorData::internal_error("토큰 확인 정보가 없습니다", None))
+}
+
+fn admin_of(parts: &axum::http::request::Parts) -> Result<String, CallToolResult> {
+    match parts.extensions.get::<Person>() {
+        Some(Person { name, admin: true }) => Ok(name.clone()),
+        _ => Err(CallToolResult::error(vec![ContentBlock::text(
+            json!({"error": {
+                "what": "관리자 토큰만 쓸 수 있는 도구입니다",
+                "fix": "관리자에게 요청하십시오. 관리자 토큰은 `wiki rocky token issue --admin`으로 발급합니다"
+            }})
+            .to_string(),
+        )])),
+    }
 }
 
 async fn blocking(
@@ -276,6 +349,67 @@ impl Librarian {
         let person = person_of(&parts)?;
         blocking(move || receipt_state(person, receipt), Fix::Usage).await
     }
+
+    #[tool(
+        name = "wiki_disable",
+        description = "관리자 전용. 문서나 문단을 MCP 찾기에서 뺍니다. 지우지 않고, wiki_enable로 되돌립니다. 결과는 지금 빠져 있는 목록입니다."
+    )]
+    async fn wiki_disable(
+        &self,
+        Extension(parts): Extension<axum::http::request::Parts>,
+        Parameters(DisableRequest { target, reason }): Parameters<DisableRequest>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let admin = match admin_of(&parts) {
+            Ok(name) => name,
+            Err(refused) => return Ok(refused),
+        };
+        blocking(move || disable(admin, target, reason), Fix::Usage).await
+    }
+
+    #[tool(
+        name = "wiki_enable",
+        description = "관리자 전용. wiki_disable로 뺀 문서나 문단을 찾기에 되돌립니다. 결과는 지금 빠져 있는 목록입니다."
+    )]
+    async fn wiki_enable(
+        &self,
+        Extension(parts): Extension<axum::http::request::Parts>,
+        Parameters(EnableRequest { target }): Parameters<EnableRequest>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if let Err(refused) = admin_of(&parts) {
+            return Ok(refused);
+        }
+        blocking(move || enable(target), Fix::Usage).await
+    }
+
+    #[tool(
+        name = "wiki_proposals",
+        description = "관리자 전용. 보류된 공개 메모 목록과 종류(cleanup_proposal 정리 제안, duplicate_hold 중복, external_edit 외부 수정, 그 밖)를 봅니다. 받아들일 내용은 wiki_memo의 replaces나 retracts로 올립니다.",
+        annotations(read_only_hint = true)
+    )]
+    async fn wiki_proposals(
+        &self,
+        Extension(parts): Extension<axum::http::request::Parts>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if let Err(refused) = admin_of(&parts) {
+            return Ok(refused);
+        }
+        blocking(proposals, Fix::Held).await
+    }
+
+    #[tool(
+        name = "wiki_conflicts",
+        description = "관리자 전용. 서로 어긋나 둘 다 남은 문단(충돌 요약이 붙은 현재 문단)과 근거 확인이 필요해 보류된 충돌 메모를 봅니다. 고를 때는 wiki_memo의 replaces나 retracts로 올립니다.",
+        annotations(read_only_hint = true)
+    )]
+    async fn wiki_conflicts(
+        &self,
+        Extension(parts): Extension<axum::http::request::Parts>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if let Err(refused) = admin_of(&parts) {
+            return Ok(refused);
+        }
+        blocking(conflicts, Fix::Held).await
+    }
 }
 
 #[tool_handler]
@@ -284,6 +418,25 @@ impl ServerHandler for Librarian {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
             "사내 사서 위키입니다. 먼저 찾고, 근거를 확인한 뒤 판단하십시오. 비밀값과 개인정보는 위키에 쓰지 않습니다.",
         )
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<rmcp::RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        let admin = context
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|parts| parts.extensions.get::<Person>())
+            .is_some_and(|p| p.admin);
+        Ok(ListToolsResult::with_all_items(
+            Self::tool_router()
+                .list_all()
+                .into_iter()
+                .filter(|tool| admin || !ADMIN_TOOLS.contains(&tool.name.as_ref()))
+                .collect(),
+        ))
     }
 }
 
@@ -296,7 +449,17 @@ fn ask(person: String, question: String, history: bool, limit: usize) -> Result<
         question: question.clone(),
     })?;
     let synonyms = synonyms()?;
-    let result = catalog::ask_strict(&c, &question, history, limit, &synonyms);
+    let hidden = disabled(&c.state)?.into_keys().collect();
+    let result = catalog::ask_strict(
+        &c,
+        &question,
+        history,
+        limit,
+        catalog::Strict {
+            synonyms: &synonyms,
+            disabled: &hidden,
+        },
+    );
     metrics::rocky_ask(
         &c,
         &person,
@@ -508,6 +671,121 @@ fn receipt_state(person: String, receipt: String) -> Result<Value> {
     })
 }
 
+fn disabled_value(list: &DisabledList) -> Value {
+    json!({"disabled": list
+        .iter()
+        .map(|(target, d)| json!({"target": target, "by": d.by, "at": d.at, "reason": d.reason}))
+        .collect::<Vec<_>>()})
+}
+
+fn disabled_lock(c: &Config) -> Result<fs::File> {
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(c.state.join("rocky-disabled.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn disable(admin: String, target: String, reason: String) -> Result<Value> {
+    let c = rocky_config()?;
+    let exists = if target.starts_with("p-") {
+        !search::records(&search::synchronize(&c)?, &target)?.is_empty()
+    } else {
+        topic_path(&target) && c.wiki.join(&target).is_file()
+    };
+    if !exists {
+        return Err(remedy::advised(
+            format!("찾기에서 뺄 대상이 없습니다: {target}"),
+            Fix::Usage,
+            Some(
+                "문서 경로(wiki/….md)나 문단 번호(p-…)를 wiki_ask 결과에서 그대로 적으십시오"
+                    .into(),
+            ),
+        ));
+    }
+    if reason.trim().is_empty() {
+        return Err(remedy::advised(
+            "빼는 이유가 비어 있습니다",
+            Fix::Usage,
+            Some("reason에 빼는 이유를 적으십시오".into()),
+        ));
+    }
+    let _lock = disabled_lock(&c)?;
+    let mut list = disabled(&c.state)?;
+    list.entry(target).or_insert(Disabled {
+        by: admin,
+        at: kst().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+        reason,
+    });
+    storage::write_json(&disabled_path(&c.state), &list)?;
+    Ok(disabled_value(&list))
+}
+
+fn enable(target: String) -> Result<Value> {
+    let c = rocky_config()?;
+    let _lock = disabled_lock(&c)?;
+    let mut list = disabled(&c.state)?;
+    if list.remove(&target).is_none() {
+        return Err(remedy::advised(
+            format!("찾기에서 빠져 있지 않은 대상입니다: {target}"),
+            Fix::Usage,
+            Some("wiki_disable 결과의 target 값을 그대로 적으십시오".into()),
+        ));
+    }
+    storage::write_json(&disabled_path(&c.state), &list)?;
+    Ok(disabled_value(&list))
+}
+
+fn proposals() -> Result<Value> {
+    let c = rocky_config()?;
+    let held = catalog::held(&c, None)?;
+    let items = held["held"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut item| {
+            let reason = item["reason"].as_str().unwrap_or_default().to_owned();
+            item["kind"] = json!(lint::held_finding(&c, &reason).map_or("other", |(rule, _)| rule));
+            item
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({"held": items}))
+}
+
+fn conflicts() -> Result<Value> {
+    let c = rocky_config()?;
+    let db = search::synchronize(&c)?;
+    let paragraphs = db
+        .prepare("SELECT record FROM paragraphs WHERE instr(record, ?) > 0")?
+        .query_map(["충돌 요약 · "], |r| r.get::<_, String>(0))?
+        .map(|record| Ok(serde_json::from_str::<paragraph::Paragraph>(&record?)?))
+        .filter(|p: &Result<paragraph::Paragraph>| {
+            p.as_ref().map_or(true, |p| {
+                p.replaced_by.is_none()
+                    && p.retracted_by.is_none()
+                    && p.body.contains("충돌 요약 · ")
+            })
+        })
+        .map(|p| p.map(|p| json!({"id": p.id, "path": p.path, "heading": p.heading, "date": p.date, "body": p.body, "sources": p.sources})))
+        .collect::<Result<Vec<_>>>()?;
+    let held = catalog::held(&c, None)?["held"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|item| {
+            item["reason"]
+                .as_str()
+                .is_some_and(|r| r.starts_with("충돌 근거 확인 필요"))
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({"paragraphs": paragraphs, "held": held}))
+}
+
 fn unauthorized() -> axum::response::Response {
     axum::response::IntoResponse::into_response((
         axum::http::StatusCode::UNAUTHORIZED,
@@ -546,7 +824,7 @@ fn serve(state: &Path, bind: &str) -> Result<Value> {
                             .and_then(|v| v.to_str().ok());
                         match holder_of(&state, header) {
                             Some(person) => {
-                                request.extensions_mut().insert(Person(person));
+                                request.extensions_mut().insert(person);
                                 next.run(request).await
                             }
                             None => unauthorized(),

@@ -44,13 +44,17 @@ pub fn expand(q: &str, synonyms: &[BTreeSet<String>]) -> String {
 }
 
 pub fn coverage(q: &str, synonyms: &[BTreeSet<String>], words: &BTreeSet<String>) -> Coverage {
-    let asked = question_words(q);
+    let mut concepts: Vec<BTreeSet<String>> = Vec::new();
+    for word in question_words(q) {
+        let alts = alternatives(&word, synonyms);
+        match concepts.iter_mut().find(|c| !c.is_disjoint(&alts)) {
+            Some(concept) => concept.extend(alts),
+            None => concepts.push(alts),
+        }
+    }
     Coverage {
-        hits: asked
-            .iter()
-            .filter(|w| !alternatives(w, synonyms).is_disjoint(words))
-            .count(),
-        of: asked.len(),
+        hits: concepts.iter().filter(|c| !c.is_disjoint(words)).count(),
+        of: concepts.len(),
     }
 }
 
@@ -248,6 +252,20 @@ fn index_documents(c: &Config, mut db: Connection) -> Result<Connection> {
 }
 
 use paragraph::Paragraph;
+
+pub fn sources_of(db: &Connection, targets: &BTreeSet<String>) -> Result<BTreeSet<String>> {
+    let mut sources = BTreeSet::new();
+    let mut stmt = db.prepare(
+        "SELECT p.record FROM paragraphs p JOIN files f ON f.id=p.file WHERE p.id=?1 OR f.path=?1",
+    )?;
+    for target in targets {
+        for record in stmt.query_map([target], |r| r.get::<_, String>(0))? {
+            let p: Paragraph = serde_json::from_str(&record?)?;
+            sources.extend(p.sources);
+        }
+    }
+    Ok(sources)
+}
 
 pub(super) fn records(db: &Connection, id: &str) -> Result<Vec<Paragraph>> {
     let records = db

@@ -65,6 +65,7 @@ bearer_token_env_var = "WIKI_TOKEN"
 - `coverage`는 질문 낱말 `of`개 가운데 문단(문서 경로·제목·소제목·본문)에 있는 것이 `hits`개라는 뜻이다. 조사를 뗀 형태와 동의어도 같은 낱말로 센다.
 - 엄격 기준(임시): `hits`가 2개 이상이면 `paragraphs`, 아니면 `similar`. 한 낱말 질문은 그 낱말이 있으면 `paragraphs`. `found`는 `paragraphs`가 있을 때만 true다. 원자료(`raw`)만 걸린 경우에도 `found`는 false다.
 - `paragraphs`와 `similar`는 각각 `limit`개까지다.
+- 같은 동의어 묶음에 든 질문 낱말(예: "젠킨스(Jenkins)")은 한 낱말로 센다.
 - 엄격 기준은 MCP 입구에만 적용된다. PC의 `wiki ask`는 그대로다.
 - 동의어 표: 설정 파일 옆 `synonyms.json`. 예 `[["jenkins", "젠킨스"], ["svn", "서브버전", "subversion"]]`. 띄어쓰기 없는 낱말만 쓴다. 요청마다 다시 읽는다. 첫 내용은 아직 정하지 않았다.
 - 문단마다 `evidence_kind`와 올린 사람 `author`를 붙이는 일은 아직 만들지 않았다(올린 메모 머리말에는 남는다).
@@ -105,16 +106,21 @@ bearer_token_env_var = "WIKI_TOKEN"
 
 | 도구 | 하는 일 |
 |---|---|
-| `wiki_disable`, `wiki_enable` | 문서·문단을 찾기에서 빼거나 되돌림(지우지 않음) |
-| `wiki_proposals`, `wiki_decide` | 편집자 제안 목록, 승인·거절 |
-| `wiki_conflicts`, `wiki_resolve` | 어긋나는 글 목록, 고르기 |
+| `wiki_disable`, `wiki_enable` | 문서(`wiki/….md`)·문단(`p-…`)을 MCP 찾기에서 빼거나 되돌림. 지우지 않는다. 누가 언제 왜 뺐는지 `<state_dir>/rocky-disabled.json`에 남고, 두 도구 모두 지금 빠진 목록을 돌려준다 |
+| `wiki_proposals` | 보류된 공개 메모 목록과 종류(`cleanup_proposal`, `duplicate_hold`, `external_edit`, `other`) |
+| `wiki_conflicts` | 충돌 요약이 붙은 현재 문단과 "충돌 근거 확인 필요"로 보류된 메모 |
 
-관리자 토큰이 아니면 이 도구는 목록에 나오지 않고, 불러도 거부된다.
+- 관리자 토큰이 아니면 이 도구는 목록에 나오지 않고, 불러도 `what`·`fix`와 함께 거부된다.
+- 뺀 문단은 `paragraphs`, `similar`, `history`, 문서 제목 목록에서 빠지고, 그 문단의 원자료(`raw/…`)도 `raw`에서 빠진다. 같은 원자료를 쓰는 다른 문단의 원자료 표시도 함께 빠진다.
+- 빼기는 MCP 찾기에만 적용된다. PC의 `wiki ask`와 사서의 중복·충돌 판정은 뺀 글을 그대로 본다.
+- 제안 승인·충돌 고르기는 따로 도구를 두지 않았다. `wiki_memo`의 `replaces`·`retracts`로 올린다(누구나 근거를 붙여 대체·철회할 수 있다는 결정과 같다).
+- 보류 메모 "거절"은 아직 없다. 지금 코드에는 보류 파일을 지우지 않고 닫는 길이 없다.
 
 ## 토큰 (관리자 쪽)
 
 ```
 wiki rocky token issue --person 사용자A
+wiki rocky token issue --person 관리자 --admin
 wiki rocky token revoke --person 사용자A
 wiki rocky token list
 ```
@@ -139,9 +145,9 @@ wiki rocky token list
 
 - 언어와 라이브러리: Rust, 공식 MCP SDK `rmcp` 3.12(Streamable HTTP, 상태 없는 JSON 응답), `axum` 0.8.
 - 띄우기: `wiki rocky serve --bind 127.0.0.1:8765` → `http://<주소>/mcp`. 모든 요청은 `Authorization: Bearer <토큰>`을 확인하고, 토큰 파일은 요청마다 다시 읽으므로 `revoke`가 바로 적용된다.
-- 된 것: `wiki_ask`(엄격 기준, `similar`, `coverage`, 동의어 표), `wiki_memo`(근거 종류·올린 사람·첨부 1MB), `wiki_receipt`(본인 것만), 토큰 발급·끊기·목록, 토큰 없음·틀림·끊김 401, 사람별 사용 기록.
+- 된 것: `wiki_ask`(엄격 기준, `similar`, `coverage`, 동의어 표), 관리자 토큰과 관리자 도구 4개(`wiki_disable`, `wiki_enable`, `wiki_proposals`, `wiki_conflicts`), `wiki_memo`(근거 종류·올린 사람·첨부 1MB), `wiki_receipt`(본인 것만), 토큰 발급·끊기·목록, 토큰 없음·틀림·끊김 401, 사람별 사용 기록.
 - `private` 메모는 설정 `[limits] private_folder`가 있어야 받는다.
-- 안 된 것: HTTPS, 루프백 밖 주소 허용, 찾기 결과의 `evidence_kind`·`author`, 근거 위치 존재 확인, 관리자 도구, Linux 빌드, SVN→Jenkins 빌드·자동 배포.
+- 안 된 것: HTTPS, 루프백 밖 주소 허용, 찾기 결과의 `evidence_kind`·`author`, 근거 위치 존재 확인, 보류 메모 거절, Linux 빌드, SVN→Jenkins 빌드·자동 배포.
 - 확인 못 한 것: 실제 사서 회차 뒤 `installed`와 `replaces` 반영(사서 회차는 모델을 부르므로 시험하지 않았다).
 
 ## 질문 시험지 결과 (2026-11-30, 임시)
@@ -155,9 +161,11 @@ wiki rocky token list
 | C 절반 이상 | 20/30 | 3 | 0 | 7 |
 | D 2개 이상이면서 절반 이상 | 27/30 | 1 | 1 | 1 |
 
-A와 D가 같아 더 단순한 A를 임시 기준으로 했다. 남은 틀림: "스테이징 서버 주소"(주소가 없는데 찾음), "VPN 끊김"(본문 "끊기면"과 안 맞아 놓침), "SVN 저장소 주소가 뭐예요"(Jenkins 플러그인 문단이 섞임). 실제 질문으로 만든 시험지로 다시 정한다.
+A와 D가 같아 더 단순한 A를 임시 기준으로 했다. 뒤에 동의어 묶음을 한 낱말로 세도록 고치고 질문 2개("젠킨스(Jenkins) 라이선스", "NAS 백업 계정")와 NAS 문단 하나를 더해 다시 돌렸다: A 27/32, 거짓 찾음 1, 놓침 1, 섞임 3(새 섞임은 "백업"에 NAS 계정 문단, "NAS 백업 계정"에 Jenkins 백업 문단). 남은 틀림: "스테이징 서버 주소"(주소가 없는데 찾음), "VPN 끊김"(본문 "끊기면"과 안 맞아 놓침), "SVN 저장소 주소가 뭐예요"(Jenkins 플러그인 문단이 섞임). 실제 질문으로 만든 시험지로 다시 정한다.
 
 ## 아직 정하지 않은 것
+
+- 비공개 문서: 결정표는 "본문까지 모두 본다"지만, 지금 MCP는 비공개 폴더와 전송 제외 문서의 제목만 돌려준다. MCP 결과는 동료의 에이전트(클라우드 모델)로 가므로 본문을 열면 "비공개는 모델로 보내지 않는다"와 어긋난다.
 
 - 사내 주소, 사내 인증서 발급 방식.
 - 찾기 엄격 기준과 동의어 표의 첫 내용(질문 시험지로 정함).

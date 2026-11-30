@@ -631,14 +631,19 @@ pub fn ask(c: &Config, q: &str, history: bool, limit: usize, answer: bool) -> Re
     ask_in(c, q, history, limit, answer, None)
 }
 
+pub struct Strict<'a> {
+    pub synonyms: &'a [BTreeSet<String>],
+    pub disabled: &'a BTreeSet<String>,
+}
+
 pub fn ask_strict(
     c: &Config,
     q: &str,
     history: bool,
     limit: usize,
-    synonyms: &[BTreeSet<String>],
+    strict: Strict,
 ) -> Result<Value> {
-    ask_in(c, q, history, limit, false, Some(synonyms))
+    ask_in(c, q, history, limit, false, Some(&strict))
 }
 
 fn ask_in(
@@ -647,7 +652,7 @@ fn ask_in(
     history: bool,
     limit: usize,
     answer: bool,
-    strict: Option<&[BTreeSet<String>]>,
+    strict: Option<&Strict>,
 ) -> Result<Value> {
     ensure!(
         !q.trim().is_empty() && sensitive(q).is_none(),
@@ -656,7 +661,7 @@ fn ask_in(
     ensure!(limit > 0, "--limit에는 양수를 지정하십시오");
     let mut db = search::synchronize(c)?;
     let (query, pool) = match strict {
-        Some(synonyms) => (search::expand(q, synonyms), 50.max(limit * 2)),
+        Some(s) => (search::expand(q, s.synonyms), 50.max(limit * 2)),
         None => (q.to_owned(), limit.min(c.ask_chars)),
     };
     let docs = Documents::search(&db, c, &query, history && !answer, pool)?;
@@ -664,12 +669,25 @@ fn ask_in(
     let mut items = Vec::new();
     let mut weak = Vec::new();
     let mut strong_count = 0;
+    let hidden_sources = match strict {
+        Some(s) => search::sources_of(&db, s.disabled)?,
+        None => BTreeSet::new(),
+    };
     for f in docs.0 {
+        let hidden = strict.is_some_and(|s| match &f {
+            Fragment::Title { path, .. } => s.disabled.contains(path),
+            Fragment::Body(m) => {
+                s.disabled.contains(&m.paragraph.path) || s.disabled.contains(&m.paragraph.id)
+            }
+        });
+        if hidden {
+            continue;
+        }
         let Fragment::Body(m) = f else {
             items.push((f, None, false));
             continue;
         };
-        let Some(synonyms) = strict else {
+        let Some(Strict { synonyms, .. }) = strict else {
             items.push((Fragment::Body(m), None, false));
             continue;
         };
@@ -758,6 +776,9 @@ fn ask_in(
         raw_excluded = skipped;
         let mut budget = c.ask_chars;
         for hit in hits {
+            if hidden_sources.contains(&hit.path) {
+                continue;
+            }
             if hit.restricted {
                 titles.insert(hit.path, hit.title);
                 continue;
