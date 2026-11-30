@@ -1297,7 +1297,6 @@ fn purge_expired(c: &Config, file: &str, memo: &Path, reason_path: &Path) -> Res
         storage::plain(group.parent().unwrap())?;
         storage::plain(&group)?;
     }
-    fs::remove_file(memo)?;
     fs::create_dir_all(&c.state)?;
     let mut log = fs::OpenOptions::new()
         .create(true)
@@ -1308,6 +1307,7 @@ fn purge_expired(c: &Config, file: &str, memo: &Path, reason_path: &Path) -> Res
         "{}",
         json!({"time": chrono::Local::now().to_rfc3339(), "file": file, "reason": reason.trim()})
     )?;
+    fs::remove_file(memo)?;
     fs::remove_file(reason_path)?;
     if has_group {
         fs::remove_dir_all(&group)?;
