@@ -12,7 +12,7 @@ fn read(path: &Path) -> Result<Counts> {
     }
 }
 
-fn record(c: &Config, values: &[(&str, u64)]) -> Result<()> {
+fn record<K: AsRef<str>>(c: &Config, values: &[(K, u64)]) -> Result<()> {
     let dir = c.state.join("runs/daily");
     fs::create_dir_all(&dir)?;
     let lock = fs::OpenOptions::new()
@@ -24,8 +24,8 @@ fn record(c: &Config, values: &[(&str, u64)]) -> Result<()> {
     lock.lock()?;
     let path = dir.join(format!("{}.json", kst().date_naive()));
     let mut counts = read(&path)?;
-    for &(name, amount) in values {
-        *counts.entry(name.into()).or_default() += amount;
+    for (name, amount) in values {
+        *counts.entry(name.as_ref().into()).or_default() += amount;
     }
     *counts.entry("model_calls".into()).or_default() += c.sent.borrow().len() as u64;
     for usage in c.usage.borrow().iter() {
@@ -45,6 +45,23 @@ fn record(c: &Config, values: &[(&str, u64)]) -> Result<()> {
 
 pub fn ask(c: &Config, found: bool) -> Result<()> {
     record(c, &[("asks", 1), ("found", u64::from(found))])
+}
+
+const ROCKY: &str = "rocky.";
+
+pub fn rocky_ask(c: &Config, person: &str, found: bool) -> Result<()> {
+    record(
+        c,
+        &[
+            ("asks".to_owned(), 1),
+            ("found".to_owned(), u64::from(found)),
+            (format!("{ROCKY}asks.{person}"), 1),
+        ],
+    )
+}
+
+pub fn rocky_memo(c: &Config, person: &str) -> Result<()> {
+    record(c, &[(format!("{ROCKY}memos.{person}"), 1)])
 }
 
 pub fn round(c: &Config, applied: usize, held: usize, without_model: usize) -> Result<()> {
@@ -76,6 +93,33 @@ pub fn recent(c: &Config) -> Result<String> {
         }
     };
     let decided = n("applied") + n("held");
+    let mut people = BTreeMap::<&str, (u64, u64)>::new();
+    for (key, count) in &sum {
+        if let Some(rest) = key.strip_prefix(ROCKY)
+            && let Some((action, person)) = rest.split_once('.')
+        {
+            let entry = people.entry(person).or_default();
+            match action {
+                "asks" => entry.0 += count,
+                "memos" => entry.1 += count,
+                _ => {}
+            }
+        }
+    }
+    let people = if people.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "
+
+사람별 찾기·올리기: {}",
+            people
+                .iter()
+                .map(|(person, (asks, memos))| format!("{person} {asks}·{memos}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
     Ok(format!(
         "질문 {}건 · 찾음 {}건 ({})\n\n메모 반영 {}건 ({}) · 보류 {}건 ({}) · 모델 없이 처리 {}건\n\n모델 호출 {}회 · 보고된 입력 {}토큰 · 출력 {}토큰 · 캐시 읽기 {}토큰 · 캐시 생성 {}토큰",
         n("asks"),
@@ -91,5 +135,5 @@ pub fn recent(c: &Config) -> Result<String> {
         n("output_tokens"),
         n("cache_read_input_tokens"),
         n("cache_creation_input_tokens")
-    ))
+    ) + &people)
 }

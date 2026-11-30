@@ -231,6 +231,7 @@ impl Librarian {
     )]
     async fn wiki_ask(
         &self,
+        Extension(parts): Extension<axum::http::request::Parts>,
         Parameters(AskRequest {
             question,
             limit,
@@ -245,7 +246,8 @@ impl Librarian {
             ));
         }
         let history = history.unwrap_or(false);
-        blocking(move || ask(question, history, limit), Fix::Ask).await
+        let person = person_of(&parts)?;
+        blocking(move || ask(person, question, history, limit), Fix::Ask).await
     }
 
     #[tool(
@@ -285,7 +287,7 @@ impl ServerHandler for Librarian {
     }
 }
 
-fn ask(question: String, history: bool, limit: usize) -> Result<Value> {
+fn ask(person: String, question: String, history: bool, limit: usize) -> Result<Value> {
     let c = config(&Cmd::Ask {
         to: None,
         history,
@@ -295,7 +297,11 @@ fn ask(question: String, history: bool, limit: usize) -> Result<Value> {
     })?;
     let synonyms = synonyms()?;
     let result = catalog::ask_strict(&c, &question, history, limit, &synonyms);
-    metrics::ask(&c, result.as_ref().ok().is_some_and(|v| v["found"] == true))?;
+    metrics::rocky_ask(
+        &c,
+        &person,
+        result.as_ref().ok().is_some_and(|v| v["found"] == true),
+    )?;
     result
 }
 
@@ -389,6 +395,7 @@ fn memo(person: String, r: MemoRequest) -> Result<Value> {
         fs::remove_dir_all(&upload)?;
     }
     let saved = saved?;
+    metrics::rocky_memo(&c, &person)?;
     Ok(json!({
         "receipt": saved["file"],
         "state": "accepted",

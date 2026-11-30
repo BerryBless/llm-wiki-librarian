@@ -122,7 +122,7 @@ wiki rocky token list
 - 사람 이름에는 공백·하이픈(-)·파일명에 못 쓰는 문자를 쓰지 않는다. 이 이름이 올린 메모의 작성자가 된다.
 - `issue`는 토큰을 한 번만 보여 준다. 서버는 sha256 해시만 `<state_dir>/rocky-tokens.json`에 저장한다.
 - `revoke`는 바로 끊는다. 같은 사람에게 새 토큰을 다시 줄 수 있다.
-- 매일 보고에 토큰별 찾기·올리기 횟수가 나온다. 질문 글은 남기지 않는다.
+- 사람별 찾기·올리기 횟수는 `<state_dir>/runs/daily/<날짜>.json`의 `rocky.asks.<이름>`, `rocky.memos.<이름>`에 쌓이고, `사서 현황.md`의 "최근 7일"에 "사람별 찾기·올리기: kim 3·1" 꼴로 나온다. 올리기는 접수된 것만 센다. 질문 글은 남기지 않는다.
 
 ## 확인 방법
 
@@ -139,9 +139,9 @@ wiki rocky token list
 
 - 언어와 라이브러리: Rust, 공식 MCP SDK `rmcp` 3.12(Streamable HTTP, 상태 없는 JSON 응답), `axum` 0.8.
 - 띄우기: `wiki rocky serve --bind 127.0.0.1:8765` → `http://<주소>/mcp`. 모든 요청은 `Authorization: Bearer <토큰>`을 확인하고, 토큰 파일은 요청마다 다시 읽으므로 `revoke`가 바로 적용된다.
-- 된 것: `wiki_ask`(엄격 기준, `similar`, `coverage`, 동의어 표), `wiki_memo`(근거 종류·올린 사람·첨부 1MB), `wiki_receipt`(본인 것만), 토큰 발급·끊기·목록, 토큰 없음·틀림·끊김 401.
+- 된 것: `wiki_ask`(엄격 기준, `similar`, `coverage`, 동의어 표), `wiki_memo`(근거 종류·올린 사람·첨부 1MB), `wiki_receipt`(본인 것만), 토큰 발급·끊기·목록, 토큰 없음·틀림·끊김 401, 사람별 사용 기록.
 - `private` 메모는 설정 `[limits] private_folder`가 있어야 받는다.
-- 안 된 것: HTTPS, 루프백 밖 주소 허용, 찾기 결과의 `evidence_kind`·`author`, 근거 위치 존재 확인, 관리자 도구, 사용 기록, Linux 빌드, SVN→Jenkins 빌드·자동 배포.
+- 안 된 것: HTTPS, 루프백 밖 주소 허용, 찾기 결과의 `evidence_kind`·`author`, 근거 위치 존재 확인, 관리자 도구, Linux 빌드, SVN→Jenkins 빌드·자동 배포.
 - 확인 못 한 것: 실제 사서 회차 뒤 `installed`와 `replaces` 반영(사서 회차는 모델을 부르므로 시험하지 않았다).
 
 ## 질문 시험지 결과 (2026-11-30, 임시)
