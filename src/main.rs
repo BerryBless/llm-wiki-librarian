@@ -242,6 +242,13 @@ struct Memo {
     host: String,
     #[serde(rename = "근거", alias = "evidence")]
     evidence: String,
+    #[serde(
+        default,
+        rename = "근거 종류",
+        alias = "evidence_kind",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    evidence_kind: Vec<String>,
     #[serde(rename = "출처 구분", alias = "origin")]
     origin: String,
     #[serde(default, rename = "첨부", skip_serializing_if = "Vec::is_empty")]
@@ -943,8 +950,53 @@ fn memo_warnings(body: &str) -> Vec<String> {
     warnings
 }
 
+fn memo_conflict(
+    private: bool,
+    origin: &str,
+    project: bool,
+    topic: bool,
+    replaces: bool,
+    retracts: bool,
+    attached: bool,
+) -> Option<(&'static str, String)> {
+    if private && origin == "external" {
+        Some((
+            "외부 출처 메모는 비공개로 올릴 수 없습니다.",
+            "--private를 빼고 공개할 수 있는 내용만 올리십시오.".into(),
+        ))
+    } else if private && project {
+        Some((
+            "--private와 --project를 함께 쓸 수 없습니다. 비공개 문서는 보고판에 들어가지 않습니다.",
+            "--project를 빼십시오.".into(),
+        ))
+    } else if topic && replaces {
+        Some((
+            "함께 쓸 수 없는 인자입니다: --topic, --replaces",
+            "함께 쓸 수 없는 인자를 빼고 다시 실행하십시오.".into(),
+        ))
+    } else if retracts && (replaces || topic || private || attached) {
+        Some((
+            "철회(--retracts)는 대체, 대상 문서, 비공개, 첨부와 함께 쓸 수 없습니다.",
+            "철회만 따로 올리고, 새 내용은 다른 메모로 올리십시오.".into(),
+        ))
+    } else {
+        None
+    }
+}
+
 fn save_memo(c: &Config, mut m: Memo, body: &str, attach: &[PathBuf], dry: bool) -> Result<Value> {
     let secret = m.visibility.as_deref() == Some("private");
+    if let Some((what, fix)) = memo_conflict(
+        secret,
+        &m.origin,
+        m.project.is_some(),
+        m.topic.is_some(),
+        !m.replaces.is_empty(),
+        !m.retracts.is_empty(),
+        !attach.is_empty(),
+    ) {
+        return Err(remedy::advised(what, Fix::Usage, Some(fix)));
+    }
     if secret {
         let folder = c.memo_private_folder()?;
         if let Some(topic) = &m.topic {
@@ -1467,23 +1519,16 @@ fn execute(args: Cli) -> Result<Value> {
                 "--public과 --private를 함께 쓸 수 없습니다.",
                 format!("둘 중 하나만 고르십시오. {}", attachments::PRIVACY_RULE),
             ))
-        } else if *private && origin == "external" {
-            Some((
-                "외부 출처 메모는 비공개로 올릴 수 없습니다.",
-                "--private를 빼고 공개할 수 있는 내용만 올리십시오.".into(),
-            ))
-        } else if *private && project.is_some() {
-            Some((
-                "--private와 --project를 함께 쓸 수 없습니다. 비공개 문서는 보고판에 들어가지 않습니다.",
-                "--project를 빼십시오.".into(),
-            ))
-        } else if topic.is_some() && !replaces.is_empty() {
-            Some((
-                "함께 쓸 수 없는 인자입니다: --topic, --replaces",
-                "함께 쓸 수 없는 인자를 빼고 다시 실행하십시오.".into(),
-            ))
         } else {
-            None
+            memo_conflict(
+                *private,
+                origin,
+                project.is_some(),
+                topic.is_some(),
+                !replaces.is_empty(),
+                false,
+                false,
+            )
         };
         if let Some((what, fix)) = conflict {
             return Err(remedy::advised(what, Fix::Usage, Some(fix)));
@@ -1626,6 +1671,7 @@ fn execute(args: Cli) -> Result<Value> {
                         replaces,
                         retracts,
                         evidence,
+                        evidence_kind: vec![],
                         origin,
                         date: kst().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
                         host,

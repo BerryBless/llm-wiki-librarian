@@ -71,8 +71,8 @@ bearer_token_env_var = "WIKI_TOKEN"
 |---|---|
 | `title`, `evidence`, `body` | 제목, 근거, 본문 (필수) |
 | `evidence_kind` | 실행·사용자·자료·AI 의견 가운데 하나 이상 (필수) |
-| `replaces` | 대체할 문단 번호 목록 |
-| `retracts` | 철회할 문단 번호 목록 |
+| `replaces` | 대체할 문단 번호(`p-…`) 또는 접수 번호 목록 |
+| `retracts` | 철회할 문단 번호 목록. 대체·대상 문서·비공개·첨부와 함께 쓰지 않는다 |
 | `topic` | 들어갈 문서 `wiki/….md` |
 | `private` | 모델·원격 백업으로 보내지 않음 |
 | `attachments` | 파일 이름과 내용(base64), 하나에 1MB까지 |
@@ -80,10 +80,12 @@ bearer_token_env_var = "WIKI_TOKEN"
 출력:
 
 ```json
-{"receipt": "0b6f…-uuid", "state": "accepted", "warnings": []}
+{"receipt": "inbox/20261130-180143147947400-kim-제목.md", "state": "accepted", "author": "kim", "warnings": [], "attachments": []}
 ```
 
-- 근거 칸의 위치(`raw/…`, `wiki/….md`, `p-…`, 영수증 번호)는 백틱이나 링크로 감싼다. 사서가 실제로 있는지 확인한다.
+- 접수 번호(`receipt`)는 대기함 파일 경로다. `replaces`에 그대로 넣을 수 있다. 올린 사람은 토큰의 이름으로 정해지고 파일 이름과 머리말 `호스트`에 남는다. 근거 종류는 머리말 `근거 종류`에 남는다.
+- 근거 칸의 위치(`raw/…`, `wiki/….md`, `p-…`, 접수 번호)는 백틱이나 링크로 감싼다. 사서가 실제로 있는지 확인하는 일은 아직 만들지 않았다.
+- 한 번 호출의 요청 크기는 4MB(rmcp 기본값)까지다. base64로 1MB 첨부는 약 1.33MB가 되므로 1MB 첨부는 한 번에 2개까지 넣는다. 넘으면 HTTP 413이 난다.
 - 거부되면 MCP 도구 오류로 `what`과 `fix`를 돌려준다. 예: 근거 없음, 근거 종류 없음, 민감정보 패턴, 첨부 1MB 초과.
 - 접수는 바로 끝나고, 위키 반영은 다음 사서 회차(30분 간격)다.
 
@@ -93,7 +95,7 @@ bearer_token_env_var = "WIKI_TOKEN"
 |---|---|
 | `receipt` | `wiki_memo`가 돌려준 번호 |
 
-출력: `accepted`(대기) / `held`(보류, 사유) / `installed`(반영, 문단 번호와 문서 경로). 자기가 올린 것만 볼 수 있다.
+출력: `accepted`(대기) / `held`(보류, 사유) / `installed`(반영, 문단 번호와 문서 경로) / `superseded`(반영 뒤 모두 대체·철회됨). 자기가 올린 것만 볼 수 있다.
 
 ### 관리자 전용
 
@@ -113,6 +115,7 @@ wiki rocky token revoke --person 사용자A
 wiki rocky token list
 ```
 
+- 사람 이름에는 공백·하이픈(-)·파일명에 못 쓰는 문자를 쓰지 않는다. 이 이름이 올린 메모의 작성자가 된다.
 - `issue`는 토큰을 한 번만 보여 준다. 서버는 sha256 해시만 `<state_dir>/rocky-tokens.json`에 저장한다.
 - `revoke`는 바로 끊는다. 같은 사람에게 새 토큰을 다시 줄 수 있다.
 - 매일 보고에 토큰별 찾기·올리기 횟수가 나온다. 질문 글은 남기지 않는다.
@@ -132,8 +135,10 @@ wiki rocky token list
 
 - 언어와 라이브러리: Rust, 공식 MCP SDK `rmcp` 3.12(Streamable HTTP, 상태 없는 JSON 응답), `axum` 0.8.
 - 띄우기: `wiki rocky serve --bind 127.0.0.1:8765` → `http://<주소>/mcp`. 모든 요청은 `Authorization: Bearer <토큰>`을 확인하고, 토큰 파일은 요청마다 다시 읽으므로 `revoke`가 바로 적용된다.
-- 된 것: `wiki_ask`(지금 `wiki ask`와 같은 JSON), 토큰 발급·끊기·목록, 토큰 없음·틀림·끊김 401.
-- 안 된 것: HTTPS, 루프백 밖 주소 허용, `found`/`similar` 엄격 출력, `evidence_kind`·`author`, `wiki_memo`, `wiki_receipt`, 관리자 도구, 사용 기록, Linux 빌드, SVN→Jenkins 빌드·자동 배포.
+- 된 것: `wiki_ask`(지금 `wiki ask`와 같은 JSON), `wiki_memo`(근거 종류·올린 사람·첨부 1MB), `wiki_receipt`(본인 것만), 토큰 발급·끊기·목록, 토큰 없음·틀림·끊김 401.
+- `private` 메모는 설정 `[limits] private_folder`가 있어야 받는다.
+- 안 된 것: HTTPS, 루프백 밖 주소 허용, `found`/`similar` 엄격 출력, 찾기 결과의 `evidence_kind`·`author`, 근거 위치 존재 확인, 관리자 도구, 사용 기록, Linux 빌드, SVN→Jenkins 빌드·자동 배포.
+- 확인 못 한 것: 실제 사서 회차 뒤 `installed`와 `replaces` 반영(사서 회차는 모델을 부르므로 시험하지 않았다).
 
 ## 아직 정하지 않은 것
 

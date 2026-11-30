@@ -1,7 +1,7 @@
 use super::*;
 use rmcp::{
     ErrorData, ServerHandler,
-    handler::server::wrapper::Parameters,
+    handler::server::{tool::Extension, wrapper::Parameters},
     model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig},
     schemars, tool, tool_handler, tool_router,
     transport::streamable_http_server::{
@@ -76,20 +76,14 @@ fn token(state: &Path, action: TokenAction) -> Result<Value> {
     let mut holders = load(state)?;
     match action {
         TokenAction::Issue { person } => {
-            if person.trim().is_empty() {
+            if !author_name(&person) {
                 return Err(remedy::advised(
-                    "토큰을 받을 사람의 이름이 비어 있습니다",
+                    format!("토큰을 받을 사람의 이름으로 쓸 수 없습니다: {person:?}"),
                     Fix::Usage,
-                    Some("--person에 이름을 적으십시오".into()),
+                    Some("--person에는 공백·하이픈(-)·파일명에 못 쓰는 문자가 없는 이름을 적으십시오. 이 이름이 올린 메모의 작성자로 남습니다".into()),
                 ));
             }
-            let mut bytes = [0u8; 32];
-            getrandom::fill(&mut bytes)
-                .map_err(|_| anyhow::anyhow!("토큰을 만들 난수를 얻지 못했습니다"))?;
-            let token = format!(
-                "wk_{}",
-                bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
-            );
+            let token = format!("wk_{}", random_hex(32)?);
             let issued = chrono::Local::now().format("%Y-%m-%d").to_string();
             let replaced = holders
                 .insert(
@@ -123,6 +117,22 @@ fn token(state: &Path, action: TokenAction) -> Result<Value> {
     }
 }
 
+fn random_hex(len: usize) -> Result<String> {
+    let mut bytes = vec![0u8; len];
+    getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("난수를 얻지 못했습니다"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn author_name(person: &str) -> bool {
+    !person.is_empty()
+        && valid_name(person)
+        && !person.contains(['-', ' '])
+        && person.trim() == person
+}
+
+#[derive(Clone)]
+struct Person(String);
+
 fn holder_of(state: &Path, header: Option<&str>) -> Option<String> {
     let wanted = digest(header?.strip_prefix("Bearer ")?.trim());
     load(state)
@@ -140,6 +150,68 @@ struct AskRequest {
     limit: Option<usize>,
     #[schemars(description = "대체·철회된 옛 문단도 볼지, 기본 false")]
     history: Option<bool>,
+}
+
+const EVIDENCE_KINDS: [&str; 4] = ["실행", "사용자", "자료", "AI 의견"];
+const MAX_ATTACHMENT_BYTES: usize = 1_048_576;
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct Attachment {
+    #[schemars(description = "파일 이름")]
+    name: String,
+    #[schemars(description = "파일 내용(base64). 풀었을 때 1MB(1048576바이트)까지")]
+    base64: String,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct MemoRequest {
+    #[schemars(description = "제목. 파일 이름에 들어가므로 / \\ : 같은 문자는 쓰지 않습니다")]
+    title: String,
+    #[schemars(description = "근거. 위치(raw/…, wiki/….md, p-…, 접수 번호)는 백틱으로 감쌉니다")]
+    evidence: String,
+    #[schemars(description = "본문")]
+    body: String,
+    #[schemars(description = "근거 종류: 실행, 사용자, 자료, AI 의견 가운데 하나 이상")]
+    evidence_kind: Vec<String>,
+    #[schemars(description = "대체할 문단 번호(p-…) 또는 접수 번호 목록")]
+    replaces: Option<Vec<String>>,
+    #[schemars(description = "철회할 문단 번호 목록. 다른 항목과 함께 쓰지 않습니다")]
+    retracts: Option<Vec<String>>,
+    #[schemars(description = "들어갈 문서 wiki/….md")]
+    topic: Option<String>,
+    #[schemars(description = "true면 모델·원격 백업으로 보내지 않습니다. 기본 false")]
+    private: Option<bool>,
+    #[schemars(description = "첨부 목록, 하나에 1MB까지")]
+    attachments: Option<Vec<Attachment>>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct ReceiptRequest {
+    #[schemars(description = "wiki_memo가 돌려준 receipt 값")]
+    receipt: String,
+}
+
+fn person_of(parts: &axum::http::request::Parts) -> Result<String, ErrorData> {
+    parts
+        .extensions
+        .get::<Person>()
+        .map(|p| p.0.clone())
+        .ok_or_else(|| ErrorData::internal_error("토큰 확인 정보가 없습니다", None))
+}
+
+async fn blocking(
+    work: impl FnOnce() -> Result<Value> + Send + 'static,
+    fix: Fix,
+) -> Result<CallToolResult, ErrorData> {
+    let answer = tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+    Ok(match answer {
+        Ok(v) => CallToolResult::success(vec![ContentBlock::text(v.to_string())]),
+        Err(e) => CallToolResult::error(vec![ContentBlock::text(
+            json!({"error": remedy::details(&e, fix)}).to_string(),
+        )]),
+    })
 }
 
 #[derive(Clone)]
@@ -168,15 +240,34 @@ impl Librarian {
             ));
         }
         let history = history.unwrap_or(false);
-        let answer = tokio::task::spawn_blocking(move || ask(question, history, limit))
-            .await
-            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-        Ok(match answer {
-            Ok(v) => CallToolResult::success(vec![ContentBlock::text(v.to_string())]),
-            Err(e) => CallToolResult::error(vec![ContentBlock::text(
-                json!({"error": remedy::details(&e, Fix::Ask)}).to_string(),
-            )]),
-        })
+        blocking(move || ask(question, history, limit), Fix::Ask).await
+    }
+
+    #[tool(
+        name = "wiki_memo",
+        description = "사내 사서 위키에 메모를 올립니다. 올리기 전에 wiki_ask로 같은 내용이 있는지 찾고, 있으면 replaces로 대체합니다. 근거와 근거 종류는 필수입니다. 비밀값, 개인정보, 대화 전문, 원시 로그는 올리지 않습니다. 접수는 바로 끝나고 위키 반영은 다음 사서 회차입니다. 돌려받은 receipt로 wiki_receipt에서 처리 결과를 봅니다."
+    )]
+    async fn wiki_memo(
+        &self,
+        Extension(parts): Extension<axum::http::request::Parts>,
+        Parameters(request): Parameters<MemoRequest>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let person = person_of(&parts)?;
+        blocking(move || memo(person, request), Fix::Memo).await
+    }
+
+    #[tool(
+        name = "wiki_receipt",
+        description = "wiki_memo로 올린 글의 처리 결과를 봅니다. accepted(대기), held(보류와 사유), installed(반영된 문단 번호와 문서), superseded(반영 뒤 모두 대체·철회됨). 본인이 올린 것만 볼 수 있습니다.",
+        annotations(read_only_hint = true)
+    )]
+    async fn wiki_receipt(
+        &self,
+        Extension(parts): Extension<axum::http::request::Parts>,
+        Parameters(ReceiptRequest { receipt }): Parameters<ReceiptRequest>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let person = person_of(&parts)?;
+        blocking(move || receipt_state(person, receipt), Fix::Usage).await
     }
 }
 
@@ -200,6 +291,178 @@ fn ask(question: String, history: bool, limit: usize) -> Result<Value> {
     let result = catalog::ask(&c, &question, history, limit, false);
     metrics::ask(&c, result.as_ref().ok().is_some_and(|v| v["found"] == true))?;
     result
+}
+
+fn rocky_config() -> Result<Config> {
+    config(&Cmd::Rocky {
+        action: Action::Token {
+            action: TokenAction::List,
+        },
+    })
+}
+
+fn memo(person: String, r: MemoRequest) -> Result<Value> {
+    let mut kinds: Vec<String> = Vec::new();
+    for kind in r.evidence_kind {
+        if !EVIDENCE_KINDS.contains(&kind.as_str()) {
+            return Err(evidence_kind_problem());
+        }
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    if kinds.is_empty() {
+        return Err(evidence_kind_problem());
+    }
+    let c = rocky_config()?;
+    let upload = c.state.join("rocky-upload").join(random_hex(16)?);
+    let saved = write_attachments(&upload, r.attachments.unwrap_or_default()).and_then(|paths| {
+        save_memo(
+            &c,
+            Memo {
+                project: None,
+                held: None,
+                editor: None,
+                title: r.title,
+                date: kst().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+                host: person.clone(),
+                evidence: r.evidence,
+                evidence_kind: kinds,
+                origin: "internal".into(),
+                attachments: vec![],
+                stored: None,
+                bundle: None,
+                replaces: r.replaces.unwrap_or_default(),
+                retracts: r.retracts.unwrap_or_default(),
+                visibility: Some(
+                    if r.private.unwrap_or(false) {
+                        "private"
+                    } else {
+                        "public"
+                    }
+                    .into(),
+                ),
+                topic: r.topic.map(|path| path.replace('\\', "/")),
+            },
+            &r.body,
+            &paths,
+            false,
+        )
+    });
+    if upload.try_exists()? {
+        fs::remove_dir_all(&upload)?;
+    }
+    let saved = saved?;
+    Ok(json!({
+        "receipt": saved["file"],
+        "state": "accepted",
+        "author": person,
+        "warnings": saved["warnings"],
+        "attachments": saved["attachments"],
+    }))
+}
+
+fn evidence_kind_problem() -> anyhow::Error {
+    remedy::advised(
+        "근거 종류(evidence_kind)가 없거나 정해진 값이 아닙니다",
+        Fix::Evidence,
+        Some(format!(
+            "evidence_kind에 {} 가운데 하나 이상을 적으십시오",
+            EVIDENCE_KINDS.join(", ")
+        )),
+    )
+}
+
+fn write_attachments(dir: &Path, list: Vec<Attachment>) -> Result<Vec<PathBuf>> {
+    use base64::Engine;
+    let too_big = |name: &str| {
+        remedy::advised(
+            format!("첨부가 1MB(1048576바이트)를 넘습니다: {name}"),
+            Fix::OversizedAttachment,
+            None,
+        )
+    };
+    let mut paths = Vec::new();
+    for a in list {
+        if !valid_name(&a.name) {
+            return Err(remedy::advised(
+                format!("첨부 파일 이름으로 쓸 수 없습니다: {:?}", a.name),
+                Fix::Memo,
+                Some(r#"경로 구분자(/ \)나 : * ? " < > | 없이 파일 이름만 적으십시오"#.into()),
+            ));
+        }
+        if a.base64.len() > MAX_ATTACHMENT_BYTES.div_ceil(3) * 4 + 4 {
+            return Err(too_big(&a.name));
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(a.base64.trim())
+            .map_err(|_| {
+                remedy::advised(
+                    format!("첨부 내용이 base64가 아닙니다: {}", a.name),
+                    Fix::Memo,
+                    Some("파일 내용을 표준 base64로 인코딩해 보내십시오".into()),
+                )
+            })?;
+        if bytes.len() > MAX_ATTACHMENT_BYTES {
+            return Err(too_big(&a.name));
+        }
+        fs::create_dir_all(dir)?;
+        let path = dir.join(&a.name);
+        let mut file = fs::File::create_new(&path).map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => remedy::advised(
+                format!("같은 이름의 첨부가 두 번 있습니다: {}", a.name),
+                Fix::Memo,
+                Some("첨부 이름을 서로 다르게 하십시오".into()),
+            ),
+            _ => e.into(),
+        })?;
+        file.write_all(&bytes)?;
+        paths.push(path);
+    }
+    Ok(paths)
+}
+
+fn receipt_state(person: String, receipt: String) -> Result<Value> {
+    let name = receipt.rsplit('/').next().unwrap_or_default().to_owned();
+    if !name.ends_with(".md") || name.splitn(4, '-').nth(2) != Some(person.as_str()) {
+        return Err(remedy::advised(
+            format!("본인이 올린 접수 번호가 아닙니다: {receipt}"),
+            Fix::Usage,
+            Some("wiki_memo가 돌려준 receipt 값을 그대로 적으십시오. 다른 사람이 올린 글은 wiki_ask로 찾으십시오".into()),
+        ));
+    }
+    let c = rocky_config()?;
+    let found = search::replacements(&c, std::slice::from_ref(&receipt))?
+        .pop()
+        .context("접수 번호 조회 결과가 없습니다")?;
+    Ok(match found.target {
+        search::Target::Waiting => json!({"receipt": receipt, "state": "accepted"}),
+        search::Target::Held => {
+            let reason = [
+                format!("inbox/보류/{name}.reason"),
+                format!("inbox/보류/{PRIVATE_DIR}/{name}.reason"),
+            ]
+            .iter()
+            .find_map(|p| fs::read_to_string(c.wiki.join(p)).ok());
+            json!({"receipt": receipt, "state": "held", "reason": reason})
+        }
+        search::Target::Current(paragraphs) => json!({
+            "receipt": receipt,
+            "state": "installed",
+            "paragraphs": paragraphs
+                .iter()
+                .map(|p| json!({"id": p.id, "path": p.path}))
+                .collect::<Vec<_>>(),
+        }),
+        search::Target::Superseded => json!({"receipt": receipt, "state": "superseded"}),
+        search::Target::Missing => {
+            return Err(remedy::advised(
+                format!("접수 번호에 해당하는 글이 없습니다: {receipt}"),
+                Fix::Usage,
+                Some("wiki_memo가 돌려준 receipt 값을 그대로 적으십시오".into()),
+            ));
+        }
+    })
 }
 
 fn unauthorized() -> axum::response::Response {
@@ -233,12 +496,16 @@ fn serve(state: &Path, bind: &str) -> Result<Value> {
                 move |request: axum::extract::Request, next: axum::middleware::Next| {
                     let state = state.clone();
                     async move {
+                        let mut request = request;
                         let header = request
                             .headers()
                             .get(axum::http::header::AUTHORIZATION)
                             .and_then(|v| v.to_str().ok());
                         match holder_of(&state, header) {
-                            Some(_) => next.run(request).await,
+                            Some(person) => {
+                                request.extensions_mut().insert(Person(person));
+                                next.run(request).await
+                            }
                             None => unauthorized(),
                         }
                     }

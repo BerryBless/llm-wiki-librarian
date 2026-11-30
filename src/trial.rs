@@ -467,6 +467,7 @@ fn judge(c: &Config, f: &Fixture, topic: &str, before: &str) -> Result<(bool, St
             "합성 관측표"
         }
         .into(),
+        evidence_kind: vec![],
         origin: "internal".into(),
     };
     let original = format!("---\n{}---\n{}", serde_yaml::to_string(&memo)?, f.input);
