@@ -1269,21 +1269,11 @@ fn purge_held(c: &Config) -> Result<(Vec<String>, Vec<Value>)> {
             {
                 continue;
             }
-            storage::plain(&reason_path)?;
-            if fs::read_to_string(&reason_path)?.starts_with("외부 수정 · ")
-                || reason_path
-                    .metadata()?
-                    .modified()?
-                    .elapsed()
-                    .unwrap_or_default()
-                    < std::time::Duration::from_secs(HELD_DAYS * 86_400)
-            {
-                continue;
-            }
             let file = format!("{folder}/{name}");
-            match purge_one(c, &file, &memo, &reason_path) {
-                Ok(()) => purged.push(file),
-                Err(e) => failed.push(json!({"file": file, "reason": format!("{e:#}"), "fix": "reason의 원인을 고치면 다음 회차에 다시 지웁니다"})),
+            match purge_expired(c, &file, &memo, &reason_path) {
+                Ok(true) => purged.push(file),
+                Ok(false) => {}
+                Err(e) => failed.push(json!({"file": file, "reason": format!("{e:#}"), "fix": "메모가 남아 있으면 원인을 고친 뒤 다음 회차에 다시 지웁니다. 메모가 지워지고 사유나 첨부만 남았으면 그 파일을 직접 지우십시오"})),
             }
         }
     }
@@ -1291,8 +1281,16 @@ fn purge_held(c: &Config) -> Result<(Vec<String>, Vec<Value>)> {
     Ok((purged, failed))
 }
 
-fn purge_one(c: &Config, file: &str, memo: &Path, reason_path: &Path) -> Result<()> {
+fn purge_expired(c: &Config, file: &str, memo: &Path, reason_path: &Path) -> Result<bool> {
+    storage::plain(reason_path)?;
+    let age = reason_path.metadata()?.modified()?.elapsed().unwrap_or_default();
+    if age < std::time::Duration::from_secs(HELD_DAYS * 86_400) {
+        return Ok(false);
+    }
     let reason = fs::read_to_string(reason_path)?;
+    if reason.starts_with("외부 수정 · ") {
+        return Ok(false);
+    }
     let group = attachments::group(memo);
     let has_group = group.try_exists()?;
     if has_group {
@@ -1300,10 +1298,6 @@ fn purge_one(c: &Config, file: &str, memo: &Path, reason_path: &Path) -> Result<
         storage::plain(&group)?;
     }
     fs::remove_file(memo)?;
-    fs::remove_file(reason_path)?;
-    if has_group {
-        fs::remove_dir_all(&group)?;
-    }
     fs::create_dir_all(&c.state)?;
     let mut log = fs::OpenOptions::new()
         .create(true)
@@ -1314,7 +1308,11 @@ fn purge_one(c: &Config, file: &str, memo: &Path, reason_path: &Path) -> Result<
         "{}",
         json!({"time": chrono::Local::now().to_rfc3339(), "file": file, "reason": reason.trim()})
     )?;
-    Ok(())
+    fs::remove_file(reason_path)?;
+    if has_group {
+        fs::remove_dir_all(&group)?;
+    }
+    Ok(true)
 }
 
 fn queue_file(c: &Config) -> Result<fs::File> {
