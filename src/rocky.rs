@@ -667,14 +667,20 @@ fn write_attachments(dir: &Path, list: Vec<Attachment>) -> Result<Vec<PathBuf>> 
 
 fn receipt_state(person: String, receipt: String) -> Result<Value> {
     let name = receipt.rsplit('/').next().unwrap_or_default().to_owned();
-    if !name.ends_with(".md") || name.splitn(4, '-').nth(2) != Some(person.as_str()) {
-        return Err(remedy::advised(
+    let not_own = || {
+        remedy::advised(
             format!("본인이 올린 접수 번호가 아닙니다: {receipt}"),
             Fix::Usage,
             Some("wiki_memo가 돌려준 receipt 값을 그대로 적으십시오. 다른 사람이 올린 글은 wiki_ask로 찾으십시오".into()),
-        ));
+        )
+    };
+    if !name.ends_with(".md") || name.splitn(4, '-').nth(2) != Some(person.as_str()) {
+        return Err(not_own());
     }
     let c = rocky_config()?;
+    if memo_host(&c, &name)?.is_some_and(|host| host != person) {
+        return Err(not_own());
+    }
     let found = search::replacements(&c, std::slice::from_ref(&receipt))?
         .pop()
         .context("접수 번호 조회 결과가 없습니다")?;
@@ -810,6 +816,39 @@ fn proposals() -> Result<Value> {
         })
         .collect::<Vec<_>>();
     Ok(json!({"held": items}))
+}
+
+fn memo_host(c: &Config, name: &str) -> Result<Option<String>> {
+    let mut found = None;
+    for dir in ["inbox".to_owned(), "inbox/보류".to_owned()] {
+        for dir in [dir.clone(), format!("{dir}/{PRIVATE_DIR}")] {
+            let path = c.wiki.join(&dir).join(name);
+            if path.is_file() {
+                found = Some(path);
+            }
+        }
+    }
+    let path = match found {
+        Some(path) => path,
+        None => match applied_source(c, name)? {
+            Some(source) => c.wiki.join(source),
+            None => return Ok(None),
+        },
+    };
+    storage::plain(&path)?;
+    let text = fs::read_to_string(&path)?;
+    let Some(head) = catalog::HEADER.captures(&text) else {
+        return Ok(Some(String::new()));
+    };
+    let fields: serde_yaml::Mapping =
+        serde_yaml::from_str(&head[1]).context("메모 머리말 형식 오류")?;
+    Ok(Some(
+        ["호스트", "host"]
+            .iter()
+            .find_map(|key| fields.get(*key).and_then(serde_yaml::Value::as_str))
+            .unwrap_or_default()
+            .to_owned(),
+    ))
 }
 
 fn applied_source(c: &Config, name: &str) -> Result<Option<String>> {
