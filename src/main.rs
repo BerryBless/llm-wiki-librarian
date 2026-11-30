@@ -333,9 +333,12 @@ struct Round {
     quarantined: Vec<String>,
     failed: Vec<Value>,
     remaining: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    purged: Vec<String>,
 }
 
 struct Config {
+    reveal_private: bool,
     report: Option<report::Report>,
     has_remote_ask: bool,
     editor: settings::Editor,
@@ -396,7 +399,7 @@ impl Config {
             require_literal_separator: true,
             require_literal_leading_dot: false,
         };
-        self.private_path(Path::new(path))
+        (!self.reveal_private && self.private_path(Path::new(path)))
             || self
                 .never_send
                 .iter()
@@ -753,6 +756,7 @@ fn config(cmd: &Cmd) -> Result<Config> {
         never_send,
         private_folder,
         max_file_bytes: limit("max_file_bytes", 1_048_576, 0)?,
+        reveal_private: false,
         max_topic_chars: limit("max_topic_chars", 30_000, 1)?,
         scope,
         guides,

@@ -1246,6 +1246,53 @@ pub fn run(c: &Config, dry: bool) -> Result<Value> {
     round(c, initial, true, &mut BTreeMap::new())
 }
 
+const HELD_DAYS: u64 = 7;
+
+fn purge_held(c: &Config) -> Result<Vec<String>> {
+    let mut purged = Vec::new();
+    for folder in ["inbox/보류".to_owned(), format!("inbox/보류/{PRIVATE_DIR}")] {
+        let dir = c.wiki.join(&folder);
+        catalog::plain_path(&c.wiki, &dir)?;
+        if !dir.try_exists()? {
+            continue;
+        }
+        for entry in fs::read_dir(&dir)? {
+            let reason_path = entry?.path();
+            let memo = reason_path.with_extension("");
+            let Some(name) = memo.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if reason_path.extension().is_none_or(|e| e != "reason")
+                || !catalog::held_name(name)
+                || !memo.is_file()
+            {
+                continue;
+            }
+            storage::plain(&reason_path)?;
+            if fs::read_to_string(&reason_path)?.starts_with("외부 수정 · ")
+                || reason_path
+                    .metadata()?
+                    .modified()?
+                    .elapsed()
+                    .unwrap_or_default()
+                    < std::time::Duration::from_secs(HELD_DAYS * 86_400)
+            {
+                continue;
+            }
+            let group = attachments::group(&memo);
+            if group.try_exists()? {
+                storage::plain(&group)?;
+                fs::remove_dir_all(&group)?;
+            }
+            fs::remove_file(&memo)?;
+            fs::remove_file(&reason_path)?;
+            purged.push(format!("{folder}/{name}"));
+        }
+    }
+    purged.sort();
+    Ok(purged)
+}
+
 fn queue_file(c: &Config) -> Result<fs::File> {
     fs::create_dir_all(&c.state)?;
     Ok(fs::OpenOptions::new()
@@ -1564,6 +1611,7 @@ pub fn round(
         r.applied.push(raw);
     }
     finish_requeue(c)?;
+    r.purged = purge_held(c)?;
     let mut batch = Vec::new();
     if let Some(applied) = storage::interrupted_round(c)? {
         r.applied = applied;

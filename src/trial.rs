@@ -176,6 +176,7 @@ fn cases(c: &Config, temp: &Path, fixtures: &[Fixture], show_responses: bool) ->
             usage: Default::default(),
             sent: Default::default(),
             max_file_bytes: c.max_file_bytes,
+            reveal_private: false,
             max_topic_chars: c.max_topic_chars,
             judge_chars: c.judge_chars,
             placement_min_overlap: c.placement_min_overlap,
