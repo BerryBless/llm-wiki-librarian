@@ -152,16 +152,18 @@ struct Person {
     admin: bool,
 }
 
-fn holder_of(state: &Path, header: Option<&str>) -> Option<Person> {
-    let wanted = digest(header?.strip_prefix("Bearer ")?.trim());
-    load(state)
-        .ok()?
+fn holder_of(state: &Path, header: Option<&str>) -> Result<Option<Person>> {
+    let Some(token) = header.and_then(|h| h.strip_prefix("Bearer ")) else {
+        return Ok(None);
+    };
+    let wanted = digest(token.trim());
+    Ok(load(state)?
         .into_iter()
         .find(|(_, h)| h.sha256 == wanted)
         .map(|(name, h)| Person {
             name,
             admin: h.admin,
-        })
+        }))
 }
 
 const ADMIN_TOOLS: [&str; 4] = [
@@ -461,12 +463,20 @@ fn ask(person: String, question: String, history: bool, limit: usize) -> Result<
             disabled: &hidden,
         },
     );
-    metrics::rocky_ask(
+    let recorded = metrics::rocky_ask(
         &c,
         &person,
         result.as_ref().ok().is_some_and(|v| v["found"] == true),
-    )?;
-    result
+    );
+    let mut value = result?;
+    if let Err(e) = recorded {
+        value["warnings"] = json!([unrecorded(&e)]);
+    }
+    Ok(value)
+}
+
+fn unrecorded(e: &anyhow::Error) -> String {
+    format!("사용 기록을 남기지 못했습니다: {e:#}. 결과는 정상이니 다시 보내지 마십시오")
 }
 
 fn synonyms() -> Result<Vec<BTreeSet<String>>> {
@@ -555,16 +565,33 @@ fn memo(person: String, r: MemoRequest) -> Result<Value> {
             false,
         )
     });
-    if upload.try_exists()? {
-        fs::remove_dir_all(&upload)?;
+    let cleaned = match upload.try_exists() {
+        Ok(true) => fs::remove_dir_all(&upload),
+        other => other.map(|_| ()),
+    };
+    let saved = saved.inspect_err(|_| {
+        if let Err(e) = &cleaned {
+            eprintln!(
+                "{}",
+                json!({"upload_cleanup_failed": upload.display().to_string(), "error": e.to_string()})
+            );
+        }
+    })?;
+    let mut warnings = saved["warnings"].as_array().cloned().unwrap_or_default();
+    if let Err(e) = cleaned {
+        warnings.push(json!(format!(
+            "임시 첨부 폴더를 지우지 못했습니다: {}: {e}. 메모는 접수되었으니 다시 올리지 마십시오",
+            upload.display()
+        )));
     }
-    let saved = saved?;
-    metrics::rocky_memo(&c, &person)?;
+    if let Err(e) = metrics::rocky_memo(&c, &person) {
+        warnings.push(json!(unrecorded(&e)));
+    }
     Ok(json!({
         "receipt": saved["file"],
         "state": "accepted",
         "author": person,
-        "warnings": saved["warnings"],
+        "warnings": warnings,
         "attachments": saved["attachments"],
     }))
 }
@@ -827,6 +854,18 @@ fn conflicts() -> Result<Value> {
     Ok(json!({"paragraphs": paragraphs, "held": held}))
 }
 
+fn unreadable_tokens(e: &anyhow::Error) -> axum::response::Response {
+    axum::response::IntoResponse::into_response((
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        json!({"error": {
+            "what": format!("토큰 파일을 읽지 못했습니다: {e:#}"),
+            "fix": "관리자는 state 폴더의 rocky-tokens.json이 JSON인지 확인하십시오. `wiki rocky token list`로 같은 오류가 나는지 볼 수 있습니다"
+        }})
+        .to_string(),
+    ))
+}
+
 fn unauthorized() -> axum::response::Response {
     axum::response::IntoResponse::into_response((
         axum::http::StatusCode::UNAUTHORIZED,
@@ -864,11 +903,12 @@ fn serve(state: &Path, bind: &str) -> Result<Value> {
                             .get(axum::http::header::AUTHORIZATION)
                             .and_then(|v| v.to_str().ok());
                         match holder_of(&state, header) {
-                            Some(person) => {
+                            Ok(Some(person)) => {
                                 request.extensions_mut().insert(person);
                                 next.run(request).await
                             }
-                            None => unauthorized(),
+                            Ok(None) => unauthorized(),
+                            Err(e) => unreadable_tokens(&e),
                         }
                     }
                 },
