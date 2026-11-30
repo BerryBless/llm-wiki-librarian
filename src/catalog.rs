@@ -127,7 +127,11 @@ pub fn held_name(name: &str) -> bool {
 
 pub fn held_at(memo: &Path) -> Result<chrono::DateTime<FixedOffset>> {
     let reason = memo.with_added_extension("reason");
-    let written = if reason.try_exists()? { reason } else { memo.to_path_buf() };
+    let written = if reason.try_exists()? {
+        reason
+    } else {
+        memo.to_path_buf()
+    };
     let modified: chrono::DateTime<Utc> = written.metadata()?.modified()?.into();
     Ok(modified.with_timezone(kst().offset()))
 }
@@ -629,26 +633,12 @@ struct AskProject<'a> {
     project_code: &'a str,
 }
 
-pub fn ask(c: &Config, q: &str, history: bool, limit: usize, answer: bool) -> Result<Value> {
-    ask_in(c, q, history, limit, answer, None)
-}
-
 pub struct Strict<'a> {
     pub synonyms: &'a [BTreeSet<String>],
     pub disabled: &'a BTreeSet<String>,
 }
 
-pub fn ask_strict(
-    c: &Config,
-    q: &str,
-    history: bool,
-    limit: usize,
-    strict: Strict,
-) -> Result<Value> {
-    ask_in(c, q, history, limit, false, Some(&strict))
-}
-
-fn ask_in(
+pub fn ask(
     c: &Config,
     q: &str,
     history: bool,
@@ -717,7 +707,8 @@ fn ask_in(
             .optional()?
             .flatten();
         let p = &m.paragraph;
-        let location = Path::new(p.path.strip_prefix("wiki/").unwrap_or(&p.path)).with_extension("");
+        let location =
+            Path::new(p.path.strip_prefix("wiki/").unwrap_or(&p.path)).with_extension("");
         let words = search::terms(&format!(
             "{} {} {} {}",
             location.to_string_lossy(),

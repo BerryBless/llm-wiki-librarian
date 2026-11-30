@@ -349,7 +349,7 @@ fn cases(c: &Config, temp: &Path, fixtures: &[Fixture], show_responses: bool) ->
 }
 
 fn question(c: &Config, f: &Fixture, topic: &str) -> Result<(bool, String)> {
-    let result = catalog::ask(c, &f.input, false, 5, true)?;
+    let result = catalog::ask(c, &f.input, false, 5, true, None)?;
     let found = result["found"] == true;
     let answer = result["answer"].as_str().unwrap_or("");
     let sources = result["sources"]

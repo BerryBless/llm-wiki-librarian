@@ -457,15 +457,16 @@ fn ask(person: String, question: String, history: bool, limit: usize) -> Result<
     c.reveal_private = true;
     let synonyms = synonyms()?;
     let hidden = disabled(&c.state)?.into_keys().collect();
-    let result = catalog::ask_strict(
+    let result = catalog::ask(
         &c,
         &question,
         history,
         limit,
-        catalog::Strict {
+        false,
+        Some(&catalog::Strict {
             synonyms: &synonyms,
             disabled: &hidden,
-        },
+        }),
     );
     let recorded = metrics::rocky_ask(
         &c,
@@ -698,7 +699,10 @@ fn receipt_state(person: String, receipt: String) -> Result<Value> {
                         break;
                     }
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(anyhow::Error::from(e).context(format!("보류 사유를 읽지 못했습니다: {p}"))),
+                    Err(e) => {
+                        return Err(anyhow::Error::from(e)
+                            .context(format!("보류 사유를 읽지 못했습니다: {p}")));
+                    }
                 }
             }
             json!({"receipt": receipt, "state": "held", "reason": reason})

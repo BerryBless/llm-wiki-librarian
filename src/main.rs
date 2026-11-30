@@ -967,31 +967,33 @@ fn memo_warnings(body: &str) -> Vec<String> {
     warnings
 }
 
-fn memo_conflict(
+struct MemoShape {
     private: bool,
-    origin: &str,
+    external: bool,
     project: bool,
     topic: bool,
     replaces: bool,
     retracts: bool,
     attached: bool,
-) -> Option<(&'static str, String)> {
-    if private && origin == "external" {
+}
+
+fn memo_conflict(m: MemoShape) -> Option<(&'static str, String)> {
+    if m.private && m.external {
         Some((
             "외부 출처 메모는 비공개로 올릴 수 없습니다.",
             "--private를 빼고 공개할 수 있는 내용만 올리십시오.".into(),
         ))
-    } else if private && project {
+    } else if m.private && m.project {
         Some((
             "--private와 --project를 함께 쓸 수 없습니다. 비공개 문서는 보고판에 들어가지 않습니다.",
             "--project를 빼십시오.".into(),
         ))
-    } else if topic && replaces {
+    } else if m.topic && m.replaces {
         Some((
             "함께 쓸 수 없는 인자입니다: --topic, --replaces",
             "함께 쓸 수 없는 인자를 빼고 다시 실행하십시오.".into(),
         ))
-    } else if retracts && (replaces || topic || private || attached) {
+    } else if m.retracts && (m.replaces || m.topic || m.private || m.attached) {
         Some((
             "철회(--retracts)는 대체, 대상 문서, 비공개, 첨부와 함께 쓸 수 없습니다.",
             "철회만 따로 올리고, 새 내용은 다른 메모로 올리십시오.".into(),
@@ -1003,15 +1005,15 @@ fn memo_conflict(
 
 fn save_memo(c: &Config, mut m: Memo, body: &str, attach: &[PathBuf], dry: bool) -> Result<Value> {
     let secret = m.visibility.as_deref() == Some("private");
-    if let Some((what, fix)) = memo_conflict(
-        secret,
-        &m.origin,
-        m.project.is_some(),
-        m.topic.is_some(),
-        !m.replaces.is_empty(),
-        !m.retracts.is_empty(),
-        !attach.is_empty(),
-    ) {
+    if let Some((what, fix)) = memo_conflict(MemoShape {
+        private: secret,
+        external: m.origin == "external",
+        project: m.project.is_some(),
+        topic: m.topic.is_some(),
+        replaces: !m.replaces.is_empty(),
+        retracts: !m.retracts.is_empty(),
+        attached: !attach.is_empty(),
+    }) {
         return Err(remedy::advised(what, Fix::Usage, Some(fix)));
     }
     if secret {
@@ -1537,15 +1539,15 @@ fn execute(args: Cli) -> Result<Value> {
                 format!("둘 중 하나만 고르십시오. {}", attachments::PRIVACY_RULE),
             ))
         } else {
-            memo_conflict(
-                *private,
-                origin,
-                project.is_some(),
-                topic.is_some(),
-                !replaces.is_empty(),
-                false,
-                false,
-            )
+            memo_conflict(MemoShape {
+                private: *private,
+                external: origin == "external",
+                project: project.is_some(),
+                topic: topic.is_some(),
+                replaces: !replaces.is_empty(),
+                retracts: false,
+                attached: false,
+            })
         };
         if let Some((what, fix)) = conflict {
             return Err(remedy::advised(what, Fix::Usage, Some(fix)));
@@ -1717,7 +1719,7 @@ fn execute(args: Cli) -> Result<Value> {
                 ..
             } => {
                 ensure!(limit > 0, "--limit에는 양의 정수를 적으십시오");
-                let result = catalog::ask(&c, &question, history, limit, answer);
+                let result = catalog::ask(&c, &question, history, limit, answer, None);
                 metrics::ask(&c, result.as_ref().ok().is_some_and(|v| v["found"] == true))?;
                 result
             }
