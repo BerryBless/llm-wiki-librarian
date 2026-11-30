@@ -17,7 +17,7 @@ impl Coverage {
 
 fn question_words(q: &str) -> BTreeSet<String> {
     q.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.chars().count() > 1)
+        .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
         .collect()
 }

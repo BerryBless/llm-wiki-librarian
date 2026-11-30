@@ -13,6 +13,7 @@ use rmcp::{
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
     },
 };
+use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -193,7 +194,8 @@ fn disabled(state: &Path) -> Result<DisabledList> {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct AskRequest {
-    #[schemars(description = "찾을 질문")]
+    #[schemars(description = "찾을 질문 (필수)")]
+    #[serde(default)]
     question: String,
     #[schemars(description = "돌려받을 최대 문단 수, 기본 5")]
     limit: Option<usize>,
@@ -202,6 +204,7 @@ struct AskRequest {
 }
 
 const EVIDENCE_KINDS: [&str; 4] = ["실행", "사용자", "자료", "AI 의견"];
+const MAX_LIMIT: usize = 50;
 const MAX_ATTACHMENT_BYTES: usize = 1_048_576;
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -214,13 +217,21 @@ struct Attachment {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct MemoRequest {
-    #[schemars(description = "제목. 파일 이름에 들어가므로 / \\ : 같은 문자는 쓰지 않습니다")]
+    #[schemars(
+        description = "제목 (필수). 파일 이름에 들어가므로 / \\ : 같은 문자는 쓰지 않습니다"
+    )]
+    #[serde(default)]
     title: String,
-    #[schemars(description = "근거. 위치(raw/…, wiki/….md, p-…, 접수 번호)는 백틱으로 감쌉니다")]
+    #[schemars(
+        description = "근거 (필수). 위치(raw/…, wiki/….md, p-…, 접수 번호)는 백틱으로 감쌉니다"
+    )]
+    #[serde(default)]
     evidence: String,
-    #[schemars(description = "본문")]
+    #[schemars(description = "본문 (필수)")]
+    #[serde(default)]
     body: String,
-    #[schemars(description = "근거 종류: 실행, 사용자, 자료, AI 의견 가운데 하나 이상")]
+    #[schemars(description = "근거 종류 (필수): 실행, 사용자, 자료, AI 의견 가운데 하나 이상")]
+    #[serde(default)]
     evidence_kind: Vec<String>,
     #[schemars(description = "대체할 문단 번호(p-…) 또는 접수 번호 목록")]
     replaces: Option<Vec<String>>,
@@ -312,9 +323,9 @@ impl Librarian {
         }): Parameters<AskRequest>,
     ) -> Result<CallToolResult, ErrorData> {
         let limit = limit.unwrap_or(5);
-        if limit == 0 {
+        if !(1..=MAX_LIMIT).contains(&limit) {
             return Err(ErrorData::invalid_params(
-                "limit에는 양의 정수를 적으십시오",
+                format!("limit에는 1부터 {MAX_LIMIT}까지의 정수를 적으십시오"),
                 None,
             ));
         }
@@ -662,6 +673,9 @@ fn receipt_state(person: String, receipt: String) -> Result<Value> {
                 .collect::<Vec<_>>(),
         }),
         search::Target::Superseded => json!({"receipt": receipt, "state": "superseded"}),
+        search::Target::Missing if let Some(source) = applied_source(&c, &name)? => {
+            json!({"receipt": receipt, "state": "installed", "paragraphs": [], "source": source})
+        }
         search::Target::Missing => {
             return Err(remedy::advised(
                 format!("접수 번호에 해당하는 글이 없습니다: {receipt}"),
@@ -692,10 +706,15 @@ fn disabled_lock(c: &Config) -> Result<fs::File> {
 
 fn disable(admin: String, target: String, reason: String) -> Result<Value> {
     let c = rocky_config()?;
+    let db = search::synchronize(&c)?;
     let exists = if target.starts_with("p-") {
-        !search::records(&search::synchronize(&c)?, &target)?.is_empty()
+        !search::records(&db, &target)?.is_empty()
     } else {
-        topic_path(&target) && c.wiki.join(&target).is_file()
+        topic_path(&target)
+            && db
+                .query_row("SELECT 1 FROM files WHERE path=?", [&target], |_| Ok(()))
+                .optional()?
+                .is_some()
     };
     if !exists {
         return Err(remedy::advised(
@@ -757,8 +776,37 @@ fn proposals() -> Result<Value> {
     Ok(json!({"held": items}))
 }
 
+fn applied_source(c: &Config, name: &str) -> Result<Option<String>> {
+    let raw = c.wiki.join("raw");
+    if !raw.try_exists()? {
+        return Ok(None);
+    }
+    for entry in fs::read_dir(&raw)? {
+        let dir = entry?.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        for candidate in [dir.join(name), dir.join(PRIVATE_DIR).join(name)] {
+            if candidate.is_file() {
+                return Ok(Some(catalog::relative(&c.wiki, &candidate)?));
+            }
+        }
+        if dir.file_name().is_some_and(|n| n == PRIVATE_DIR) {
+            for inner in fs::read_dir(&dir)? {
+                let candidate = inner?.path().join(name);
+                if candidate.is_file() {
+                    return Ok(Some(catalog::relative(&c.wiki, &candidate)?));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn conflicts() -> Result<Value> {
-    let c = rocky_config()?;
+    let mut c = rocky_config()?;
+    c.reveal_private = true;
+    let hidden = disabled(&c.state)?;
     let db = search::synchronize(&c)?;
     let paragraphs = db
         .prepare("SELECT record FROM paragraphs WHERE instr(record, ?) > 0")?
@@ -769,6 +817,9 @@ fn conflicts() -> Result<Value> {
                 p.replaced_by.is_none()
                     && p.retracted_by.is_none()
                     && p.body.contains("충돌 요약 · ")
+                    && !c.denies_body(&p.path)
+                    && !hidden.contains_key(&p.path)
+                    && !hidden.contains_key(&p.id)
             })
         })
         .map(|p| p.map(|p| json!({"id": p.id, "path": p.path, "heading": p.heading, "date": p.date, "body": p.body, "sources": p.sources})))

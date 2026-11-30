@@ -700,9 +700,10 @@ fn ask_in(
             .optional()?
             .flatten();
         let p = &m.paragraph;
+        let location = p.path.strip_prefix("wiki/").unwrap_or(&p.path);
         let words = search::terms(&format!(
             "{} {} {} {}",
-            p.path,
+            location.strip_suffix(".md").unwrap_or(location),
             title.unwrap_or_default(),
             p.heading,
             p.body
@@ -713,7 +714,7 @@ fn ask_in(
                 strong_count += 1;
                 items.push((Fragment::Body(m), Some(coverage), false));
             }
-        } else if weak.len() < limit {
+        } else if coverage.hits > 0 && weak.len() < limit {
             weak.push((Fragment::Body(m), Some(coverage), true));
         }
     }
