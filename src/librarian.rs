@@ -1236,7 +1236,15 @@ pub fn refresh_status(c: &Config) -> Result<()> {
 pub fn run(c: &Config, dry: bool) -> Result<Value> {
     service::check(c, false)?;
     if dry {
-        return Ok(json!({"dry_run":true,"pending":pending(c)?.len(),"limit":50}));
+        let mut preview = json!({"dry_run":true,"pending":pending(c)?.len(),"limit":50});
+        if let Some(days) = c.held_days {
+            let (expired, failed) = expired_holds(c, days)?;
+            preview["purge"] = json!(expired.iter().map(|h| &h.file).collect::<Vec<_>>());
+            if !failed.is_empty() {
+                preview["purge_failed"] = json!(failed);
+            }
+        }
+        return Ok(preview);
     }
     let Some(_lock) = storage::lock(c)? else {
         return Ok(json!({"skipped":"다른 실행이 진행 중입니다"}));
@@ -1246,10 +1254,19 @@ pub fn run(c: &Config, dry: bool) -> Result<Value> {
     round(c, initial, true, &mut BTreeMap::new())
 }
 
-const HELD_DAYS: u64 = 7;
+struct Expired {
+    file: String,
+    memo: PathBuf,
+    reason_path: PathBuf,
+    reason: String,
+}
 
-fn purge_held(c: &Config) -> Result<(Vec<String>, Vec<Value>)> {
-    let mut purged = Vec::new();
+fn purge_failure(file: &str, e: &anyhow::Error) -> Value {
+    json!({"file": file, "reason": format!("{e:#}"), "fix": "메모가 남아 있으면 원인을 고친 뒤 다음 회차에 다시 지웁니다. 메모가 지워지고 사유나 첨부만 남았으면 그 파일을 직접 지우십시오"})
+}
+
+fn expired_holds(c: &Config, days: u64) -> Result<(Vec<Expired>, Vec<Value>)> {
+    let mut expired = Vec::new();
     let mut failed = Vec::new();
     for folder in ["inbox/보류".to_owned(), format!("inbox/보류/{PRIVATE_DIR}")] {
         let dir = c.wiki.join(&folder);
@@ -1270,49 +1287,84 @@ fn purge_held(c: &Config) -> Result<(Vec<String>, Vec<Value>)> {
                 continue;
             }
             let file = format!("{folder}/{name}");
-            match purge_expired(c, &file, &memo, &reason_path) {
-                Ok(true) => purged.push(file),
-                Ok(false) => {}
-                Err(e) => failed.push(json!({"file": file, "reason": format!("{e:#}"), "fix": "메모가 남아 있으면 원인을 고친 뒤 다음 회차에 다시 지웁니다. 메모가 지워지고 사유나 첨부만 남았으면 그 파일을 직접 지우십시오"})),
+            match expired_reason(&memo, &reason_path, days) {
+                Ok(Some(reason)) => expired.push(Expired {
+                    file,
+                    memo,
+                    reason_path,
+                    reason,
+                }),
+                Ok(None) => {}
+                Err(e) => failed.push(purge_failure(&file, &e)),
             }
         }
     }
-    purged.sort();
-    Ok((purged, failed))
+    expired.sort_by(|a, b| a.file.cmp(&b.file));
+    Ok((expired, failed))
 }
 
-fn purge_expired(c: &Config, file: &str, memo: &Path, reason_path: &Path) -> Result<bool> {
+fn expired_reason(memo: &Path, reason_path: &Path, days: u64) -> Result<Option<String>> {
+    storage::plain(memo)?;
     storage::plain(reason_path)?;
-    let age = reason_path.metadata()?.modified()?.elapsed().unwrap_or_default();
-    if age < std::time::Duration::from_secs(HELD_DAYS * 86_400) {
-        return Ok(false);
+    if kst() - catalog::held_at(memo)? < chrono::TimeDelta::days(days as i64) {
+        return Ok(None);
     }
     let reason = fs::read_to_string(reason_path)?;
-    if reason.starts_with("외부 수정 · ") {
-        return Ok(false);
-    }
-    let group = attachments::group(memo);
-    let has_group = group.try_exists()?;
-    if has_group {
-        storage::plain(group.parent().unwrap())?;
-        storage::plain(&group)?;
-    }
+    Ok((!reason.starts_with("외부 수정 · ")).then_some(reason))
+}
+
+fn purge_log(c: &Config, line: Value) -> Result<()> {
     fs::create_dir_all(&c.state)?;
     let mut log = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(c.state.join("purged.jsonl"))?;
-    writeln!(
-        log,
-        "{}",
-        json!({"time": chrono::Local::now().to_rfc3339(), "file": file, "reason": reason.trim()})
+    writeln!(log, "{line}")?;
+    Ok(())
+}
+
+fn purge_held(c: &Config) -> Result<(Vec<String>, Vec<Value>)> {
+    let Some(days) = c.held_days else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let (expired, mut failed) = expired_holds(c, days)?;
+    let mut purged = Vec::new();
+    for hold in expired {
+        match purge_one(c, &hold) {
+            Ok(()) => purged.push(hold.file),
+            Err(e) => failed.push(purge_failure(&hold.file, &e)),
+        }
+    }
+    let now = chrono::Local::now().to_rfc3339();
+    let logged = failed.iter().try_for_each(|f| {
+        purge_log(
+            c,
+            json!({"time": now, "file": f["file"], "failed": f["reason"]}),
+        )
+    });
+    if let Err(e) = logged {
+        failed.push(purge_failure("state/purged.jsonl", &e));
+    }
+    Ok((purged, failed))
+}
+
+fn purge_one(c: &Config, hold: &Expired) -> Result<()> {
+    let group = attachments::group(&hold.memo);
+    let has_group = group.try_exists()?;
+    if has_group {
+        storage::plain(group.parent().unwrap())?;
+        storage::plain(&group)?;
+    }
+    purge_log(
+        c,
+        json!({"time": chrono::Local::now().to_rfc3339(), "file": hold.file, "reason": hold.reason.trim()}),
     )?;
-    fs::remove_file(memo)?;
-    fs::remove_file(reason_path)?;
+    fs::remove_file(&hold.memo)?;
+    fs::remove_file(&hold.reason_path)?;
     if has_group {
         fs::remove_dir_all(&group)?;
     }
-    Ok(true)
+    Ok(())
 }
 
 fn queue_file(c: &Config) -> Result<fs::File> {
@@ -1634,6 +1686,9 @@ pub fn round(
     }
     finish_requeue(c)?;
     (r.purged, r.purge_failed) = purge_held(c)?;
+    if !r.purged.is_empty() || !r.purge_failed.is_empty() {
+        metrics::purge(c, r.purged.len(), r.purge_failed.len())?;
+    }
     let mut batch = Vec::new();
     if let Some(applied) = storage::interrupted_round(c)? {
         r.applied = applied;

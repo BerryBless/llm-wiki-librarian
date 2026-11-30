@@ -75,6 +75,16 @@ pub fn round(c: &Config, applied: usize, held: usize, without_model: usize) -> R
     )
 }
 
+pub fn purge(c: &Config, purged: usize, failed: usize) -> Result<()> {
+    record(
+        c,
+        &[
+            ("held_purged", purged as u64),
+            ("held_purge_failed", failed as u64),
+        ],
+    )
+}
+
 pub fn recent(c: &Config) -> Result<String> {
     let mut sum = Counts::new();
     let today = kst().date_naive();
@@ -106,6 +116,15 @@ pub fn recent(c: &Config) -> Result<String> {
             }
         }
     }
+    let purges = if n("held_purged") + n("held_purge_failed") == 0 {
+        String::new()
+    } else {
+        format!(
+            "\n\n보류 삭제 {}건 · 삭제 실패 {}건 (실패 내용은 state/purged.jsonl)",
+            n("held_purged"),
+            n("held_purge_failed")
+        )
+    };
     let people = if people.is_empty() {
         String::new()
     } else {
@@ -135,5 +154,6 @@ pub fn recent(c: &Config) -> Result<String> {
         n("output_tokens"),
         n("cache_read_input_tokens"),
         n("cache_creation_input_tokens")
-    ) + &people)
+    ) + &purges
+        + &people)
 }

@@ -125,8 +125,10 @@ pub fn held_name(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
-pub fn held_at(path: &Path) -> Result<chrono::DateTime<FixedOffset>> {
-    let modified: chrono::DateTime<Utc> = path.metadata()?.modified()?.into();
+pub fn held_at(memo: &Path) -> Result<chrono::DateTime<FixedOffset>> {
+    let reason = memo.with_added_extension("reason");
+    let written = if reason.try_exists()? { reason } else { memo.to_path_buf() };
+    let modified: chrono::DateTime<Utc> = written.metadata()?.modified()?.into();
     Ok(modified.with_timezone(kst().offset()))
 }
 

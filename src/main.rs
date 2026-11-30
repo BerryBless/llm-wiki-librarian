@@ -341,6 +341,7 @@ struct Round {
 
 struct Config {
     reveal_private: bool,
+    held_days: Option<u64>,
     report: Option<report::Report>,
     has_remote_ask: bool,
     editor: settings::Editor,
@@ -561,6 +562,7 @@ fn config(cmd: &Cmd) -> Result<Config> {
                     | "judge_chars"
                     | "ask_chars"
                     | "placement_min_overlap"
+                    | "held_days"
             )),
             "지원하지 않는 limits 항목입니다. README의 limits 설정 이름을 확인하십시오"
         );
@@ -759,6 +761,15 @@ fn config(cmd: &Cmd) -> Result<Config> {
         private_folder,
         max_file_bytes: limit("max_file_bytes", 1_048_576, 0)?,
         reveal_private: false,
+        held_days: limits
+            .and_then(|v| v.get("held_days"))
+            .map(|v| {
+                v.as_integer()
+                    .and_then(|n| u64::try_from(n).ok())
+                    .filter(|n| (1..=36_500).contains(n))
+                    .context("limits.held_days에는 1부터 36500까지의 정수(일)를 지정하십시오")
+            })
+            .transpose()?,
         max_topic_chars: limit("max_topic_chars", 30_000, 1)?,
         scope,
         guides,
