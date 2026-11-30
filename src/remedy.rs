@@ -201,6 +201,42 @@ impl Fix {
             Self::StoreCount => "wiki store plan으로 묶음 보관을 쓰십시오.",
         }
     }
+
+    fn tool_text(self) -> &'static str {
+        match self {
+            Self::Usage => "tools/list에 나온 이 도구의 입력 칸과 설명을 확인하십시오.",
+            Self::CurrentParagraph => {
+                "wiki_ask로 현재 문단 번호를 다시 확인하고 replaces나 retracts에 한 번씩 적으십시오. replaces에는 wiki_memo가 돌려준 receipt 값도 적을 수 있습니다."
+            }
+            Self::Superseded => {
+                "wiki_ask를 history: true로 불러 replaced_by를 따라 현재 문단 번호를 찾아 replaces에 적으십시오."
+            }
+            Self::SupersededRetraction => {
+                "wiki_ask를 history: true로 불러 replaced_by를 따라 현재 문단 번호를 찾아 retracts에 적으십시오."
+            }
+            Self::RetractedReplacement => {
+                "철회된 문단은 대체할 수 없습니다. replaces 없이 새 메모로 올리십시오."
+            }
+            Self::Topic => {
+                "wiki_ask 결과에 나오는 주제 문서 경로를 topic에 글자 그대로 적거나 topic을 빼고 다시 올리십시오."
+            }
+            Self::Evidence => "evidence에 확인한 근거를, body에 남길 사실을 적으십시오.",
+            Self::ReservedMarkup => {
+                "본문의 사서 관리 표식과 ^p- 블록 참조를 지우고, 대체 대상은 replaces에 적으십시오."
+            }
+            Self::PrivateTarget => "private를 true로 하십시오.",
+            Self::PublicTarget => "private를 빼거나 false로 하십시오.",
+            Self::AttachmentVisibility => {
+                "회사·고객의 문서, 도면, 계약서, 개인정보나 비밀값이 보이는 것은 private: true. 직접 만든 다이어그램, 시험 결과 화면, 위키·사서 화면은 private: false."
+            }
+            Self::AmbiguousParagraph => {
+                "wiki_ask를 history: true로 불러 같은 번호가 나온 문서 경로를 확인하고 관리자에게 알리십시오."
+            }
+            Self::Busy => "실행 중인 사서 작업이 끝난 뒤 다시 부르십시오.",
+            Self::Config | Self::Held => "오류 내용을 Rocky 서버 관리자에게 알리십시오.",
+            _ => self.text(),
+        }
+    }
 }
 #[derive(Debug)]
 struct Issue {
@@ -304,10 +340,18 @@ pub fn assign(e: anyhow::Error, fix: Fix) -> anyhow::Error {
     }
 }
 pub fn details(e: &anyhow::Error, fallback: Fix) -> Value {
+    render(e, fallback, Fix::text)
+}
+
+pub fn tool_details(e: &anyhow::Error, fallback: Fix) -> Value {
+    render(e, fallback, Fix::tool_text)
+}
+
+fn render(e: &anyhow::Error, fallback: Fix, text: fn(Fix) -> &'static str) -> Value {
     let issue = e.downcast_ref::<Issue>();
     let fix = issue
         .and_then(|v| v.advice.as_deref())
-        .unwrap_or_else(|| issue.map_or(fallback, |v| v.fix).text());
+        .unwrap_or_else(|| text(issue.map_or(fallback, |v| v.fix)));
     json!({"what":e.to_string(),"fix":fix})
 }
 

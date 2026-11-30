@@ -299,7 +299,7 @@ async fn blocking(
     Ok(match answer {
         Ok(v) => CallToolResult::success(vec![ContentBlock::text(v.to_string())]),
         Err(e) => CallToolResult::error(vec![ContentBlock::text(
-            json!({"error": remedy::details(&e, fix)}).to_string(),
+            json!({"error": remedy::tool_details(&e, fix)}).to_string(),
         )]),
     })
 }
