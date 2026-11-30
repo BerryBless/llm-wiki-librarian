@@ -1,6 +1,7 @@
 use super::*;
 use percent_encoding::percent_decode_str;
-use std::collections::BTreeMap;
+use rusqlite::OptionalExtension;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub fn relative(root: &Path, p: &Path) -> Result<String> {
     Ok(p.strip_prefix(root)?
@@ -616,6 +617,8 @@ struct AskParagraph<'a> {
     paragraph: paragraph::Paragraph,
     #[serde(flatten)]
     classification: Option<AskProject<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    coverage: Option<search::Coverage>,
 }
 
 #[derive(Serialize)]
@@ -625,20 +628,85 @@ struct AskProject<'a> {
 }
 
 pub fn ask(c: &Config, q: &str, history: bool, limit: usize, answer: bool) -> Result<Value> {
+    ask_in(c, q, history, limit, answer, None)
+}
+
+pub fn ask_strict(
+    c: &Config,
+    q: &str,
+    history: bool,
+    limit: usize,
+    synonyms: &[BTreeSet<String>],
+) -> Result<Value> {
+    ask_in(c, q, history, limit, false, Some(synonyms))
+}
+
+fn ask_in(
+    c: &Config,
+    q: &str,
+    history: bool,
+    limit: usize,
+    answer: bool,
+    strict: Option<&[BTreeSet<String>]>,
+) -> Result<Value> {
     ensure!(
         !q.trim().is_empty() && sensitive(q).is_none(),
         "질문이 비었거나 민감정보 패턴이 있습니다"
     );
     ensure!(limit > 0, "--limit에는 양수를 지정하십시오");
     let mut db = search::synchronize(c)?;
-    let docs = Documents::search(&db, c, q, history && !answer, limit.min(c.ask_chars))?;
+    let (query, pool) = match strict {
+        Some(synonyms) => (search::expand(q, synonyms), 50.max(limit * 2)),
+        None => (q.to_owned(), limit.min(c.ask_chars)),
+    };
+    let docs = Documents::search(&db, c, &query, history && !answer, pool)?;
     let excluded = search::excluded(&db, c.scope.as_deref())?;
+    let mut items = Vec::new();
+    let mut weak = Vec::new();
+    let mut strong_count = 0;
+    for f in docs.0 {
+        let Fragment::Body(m) = f else {
+            items.push((f, None, false));
+            continue;
+        };
+        let Some(synonyms) = strict else {
+            items.push((Fragment::Body(m), None, false));
+            continue;
+        };
+        let title: Option<String> = db
+            .query_row(
+                "SELECT title FROM files WHERE path=?",
+                [&m.paragraph.path],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let p = &m.paragraph;
+        let words = search::terms(&format!(
+            "{} {} {} {}",
+            p.path,
+            title.unwrap_or_default(),
+            p.heading,
+            p.body
+        ));
+        let coverage = search::coverage(q, synonyms, &words);
+        if coverage.strong() {
+            if strong_count < limit {
+                strong_count += 1;
+                items.push((Fragment::Body(m), Some(coverage), false));
+            }
+        } else if weak.len() < limit {
+            weak.push((Fragment::Body(m), Some(coverage), true));
+        }
+    }
+    items.extend(weak);
     let mut titles = BTreeMap::new();
     let mut paragraphs = Vec::new();
+    let mut similar = Vec::new();
     let mut sent = Vec::new();
     let mut older = false;
     let mut budget = c.ask_chars;
-    for f in docs.0 {
+    for (f, coverage, weak) in items {
         match f {
             Fragment::Title { path, title, .. } => {
                 let cost = serde_json::to_string(&(&path, &title))?.chars().count();
@@ -661,6 +729,7 @@ pub fn ask(c: &Config, q: &str, history: bool, limit: usize, answer: bool) -> Re
                 let mut excerpt = AskParagraph {
                     paragraph: p,
                     classification,
+                    coverage,
                 };
                 let metadata = serde_json::to_string(&excerpt)?.chars().count() + 1;
                 if metadata >= budget {
@@ -674,7 +743,11 @@ pub fn ask(c: &Config, q: &str, history: bool, limit: usize, answer: bool) -> Re
                 older |= m.previous || p.replaced_by.is_some();
                 sent.push(json!({"path":p.path,"kind":"excerpt","chars":p.body.chars().count()}));
                 budget -= serde_json::to_string(&excerpt)?.chars().count() + 1;
-                paragraphs.push(excerpt);
+                if weak {
+                    similar.push(excerpt);
+                } else {
+                    paragraphs.push(excerpt);
+                }
             }
         }
     }
@@ -709,8 +782,11 @@ pub fn ask(c: &Config, q: &str, history: bool, limit: usize, answer: bool) -> Re
             raw.push(item);
         }
     }
-    let mut result =
-        json!({"found":!paragraphs.is_empty() || !raw.is_empty(),"paragraphs":paragraphs});
+    let found = !paragraphs.is_empty() || (strict.is_none() && !raw.is_empty());
+    let mut result = json!({"found":found,"paragraphs":paragraphs});
+    if strict.is_some() {
+        result["similar"] = json!(similar);
+    }
     if !raw.is_empty() {
         result["raw"] = json!(raw);
     }

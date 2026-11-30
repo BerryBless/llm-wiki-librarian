@@ -3,6 +3,57 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::UNIX_EPOCH;
 
+#[derive(Serialize, Clone, Copy)]
+pub struct Coverage {
+    pub hits: usize,
+    pub of: usize,
+}
+
+impl Coverage {
+    pub fn strong(&self) -> bool {
+        self.hits >= 2 || (self.of == 1 && self.hits == 1)
+    }
+}
+
+fn question_words(q: &str) -> BTreeSet<String> {
+    q.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() > 1)
+        .map(str::to_lowercase)
+        .collect()
+}
+
+fn alternatives(word: &str, synonyms: &[BTreeSet<String>]) -> BTreeSet<String> {
+    let mut alts = terms(word);
+    for group in synonyms {
+        if group.iter().any(|s| alts.contains(s)) {
+            alts.extend(group.iter().flat_map(|s| terms(s)));
+        }
+    }
+    alts
+}
+
+pub fn expand(q: &str, synonyms: &[BTreeSet<String>]) -> String {
+    let mut text = q.to_owned();
+    for word in question_words(q) {
+        for alt in alternatives(&word, synonyms) {
+            text.push(' ');
+            text.push_str(&alt);
+        }
+    }
+    text
+}
+
+pub fn coverage(q: &str, synonyms: &[BTreeSet<String>], words: &BTreeSet<String>) -> Coverage {
+    let asked = question_words(q);
+    Coverage {
+        hits: asked
+            .iter()
+            .filter(|w| !alternatives(w, synonyms).is_disjoint(words))
+            .count(),
+        of: asked.len(),
+    }
+}
+
 pub(super) fn terms(text: &str) -> BTreeSet<String> {
     let mut terms = BTreeSet::new();
     for word in text

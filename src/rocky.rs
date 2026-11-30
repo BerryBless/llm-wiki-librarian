@@ -9,7 +9,10 @@ use rmcp::{
     },
 };
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 #[derive(clap::Subcommand)]
 pub enum Action {
@@ -179,7 +182,9 @@ struct MemoRequest {
     retracts: Option<Vec<String>>,
     #[schemars(description = "들어갈 문서 wiki/….md")]
     topic: Option<String>,
-    #[schemars(description = "true면 모델·원격 백업으로 보내지 않습니다. 기본 false")]
+    #[schemars(
+        description = "true면 모델·원격 백업으로 보내지 않습니다. false면 공개입니다. 그림·PDF 첨부가 있으면 둘 중 하나를 꼭 적습니다"
+    )]
     private: Option<bool>,
     #[schemars(description = "첨부 목록, 하나에 1MB까지")]
     attachments: Option<Vec<Attachment>>,
@@ -288,9 +293,45 @@ fn ask(question: String, history: bool, limit: usize) -> Result<Value> {
         limit,
         question: question.clone(),
     })?;
-    let result = catalog::ask(&c, &question, history, limit, false);
+    let synonyms = synonyms()?;
+    let result = catalog::ask_strict(&c, &question, history, limit, &synonyms);
     metrics::ask(&c, result.as_ref().ok().is_some_and(|v| v["found"] == true))?;
     result
+}
+
+fn synonyms() -> Result<Vec<BTreeSet<String>>> {
+    let path = config_path()?.with_file_name("synonyms.json");
+    let groups: Vec<Vec<String>> = match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| {
+            remedy::advised(
+                format!("동의어 표 JSON 형식 오류: {}", path.display()),
+                Fix::Config,
+                Some(r#"[["jenkins", "젠킨스"], ["svn", "서브버전"]]처럼 같은 뜻의 낱말 묶음 목록으로 적으십시오"#.into()),
+            )
+        })?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => vec![],
+        Err(e) => return Err(e.into()),
+    };
+    groups
+        .into_iter()
+        .map(|group| {
+            group
+                .into_iter()
+                .map(|word| {
+                    let word = word.to_lowercase();
+                    if search::terms(&word).contains(&word) && !word.contains(char::is_whitespace) {
+                        Ok(word)
+                    } else {
+                        Err(remedy::advised(
+                            format!("동의어 표에 낱말 하나로 쓸 수 없는 값이 있습니다: {word:?}"),
+                            Fix::Config,
+                            Some("띄어쓰기·기호 없는 두 글자 이상의 낱말만 적으십시오".into()),
+                        ))
+                    }
+                })
+                .collect()
+        })
+        .collect()
 }
 
 fn rocky_config() -> Result<Config> {
@@ -334,14 +375,9 @@ fn memo(person: String, r: MemoRequest) -> Result<Value> {
                 bundle: None,
                 replaces: r.replaces.unwrap_or_default(),
                 retracts: r.retracts.unwrap_or_default(),
-                visibility: Some(
-                    if r.private.unwrap_or(false) {
-                        "private"
-                    } else {
-                        "public"
-                    }
-                    .into(),
-                ),
+                visibility: r
+                    .private
+                    .map(|private| if private { "private" } else { "public" }.into()),
                 topic: r.topic.map(|path| path.replace('\\', "/")),
             },
             &r.body,

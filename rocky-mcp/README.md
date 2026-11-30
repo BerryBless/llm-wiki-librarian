@@ -53,17 +53,21 @@ bearer_token_env_var = "WIKI_TOKEN"
 | `limit` | 최대 문단 수, 기본 5 |
 | `history` | 대체·철회된 옛 문단도 볼지, 기본 false |
 
-출력은 지금 `wiki ask` JSON에 두 가지를 더한 것이다.
+출력은 지금 `wiki ask` JSON에 `similar`와 문단별 `coverage`를 더한 것이다.
 
 ```json
 {"found": false,
  "paragraphs": [],
- "similar": [{"id": "p-…", "path": "wiki/jenkins.md", "heading": "기록", "date": "2026-11-27", "body": "…", "sources": ["raw/…"], "evidence_kind": ["실행"], "author": "사용자A"}],
+ "similar": [{"id": "p-…", "path": "wiki/jenkins.md", "heading": "백업", "date": "2026-11-27", "body": "…", "sources": ["raw/…"], "coverage": {"hits": 1, "of": 3}}],
  "raw": [], "raw_excluded": 0}
 ```
 
-- `found`가 true인 것은 엄격한 기준을 넘은 문단이 있을 때뿐이다. 낱말 하나만 겹친 문단은 `similar`에만 들어간다. 기준과 동의어 표는 질문 시험지로 정한다.
-- 문단마다 `evidence_kind`(실행, 사용자, 자료, AI 의견, 미표시)와 올린 사람 `author`가 붙는다.
+- `coverage`는 질문 낱말 `of`개 가운데 문단(문서 경로·제목·소제목·본문)에 있는 것이 `hits`개라는 뜻이다. 조사를 뗀 형태와 동의어도 같은 낱말로 센다.
+- 엄격 기준(임시): `hits`가 2개 이상이면 `paragraphs`, 아니면 `similar`. 한 낱말 질문은 그 낱말이 있으면 `paragraphs`. `found`는 `paragraphs`가 있을 때만 true다. 원자료(`raw`)만 걸린 경우에도 `found`는 false다.
+- `paragraphs`와 `similar`는 각각 `limit`개까지다.
+- 엄격 기준은 MCP 입구에만 적용된다. PC의 `wiki ask`는 그대로다.
+- 동의어 표: 설정 파일 옆 `synonyms.json`. 예 `[["jenkins", "젠킨스"], ["svn", "서브버전", "subversion"]]`. 띄어쓰기 없는 낱말만 쓴다. 요청마다 다시 읽는다. 첫 내용은 아직 정하지 않았다.
+- 문단마다 `evidence_kind`와 올린 사람 `author`를 붙이는 일은 아직 만들지 않았다(올린 메모 머리말에는 남는다).
 
 ### `wiki_memo` — 올리기
 
@@ -74,7 +78,7 @@ bearer_token_env_var = "WIKI_TOKEN"
 | `replaces` | 대체할 문단 번호(`p-…`) 또는 접수 번호 목록 |
 | `retracts` | 철회할 문단 번호 목록. 대체·대상 문서·비공개·첨부와 함께 쓰지 않는다 |
 | `topic` | 들어갈 문서 `wiki/….md` |
-| `private` | 모델·원격 백업으로 보내지 않음 |
+| `private` | true면 모델·원격 백업으로 보내지 않음, false면 공개. 그림·PDF 첨부에는 꼭 적는다 |
 | `attachments` | 파일 이름과 내용(base64), 하나에 1MB까지 |
 
 출력:
@@ -124,7 +128,7 @@ wiki rocky token list
 
 1. Claude Code 한 대, Codex 한 대를 위 설정으로 붙여 `wiki_ask`가 답한다. 토큰 없음·틀린 토큰·끊은 토큰은 각각 거부된다.
 2. 동료 토큰으로 관리자 도구가 목록에 없고, 직접 불러도 거부된다.
-3. 같은 질문을 `wiki ask`로 직접 돌린 결과와 `wiki_ask` 결과의 `paragraphs`가 같다.
+3. 질문 시험지(가상 위키 + 질문과 기대 답)에서 엄격 기준이 거짓 찾음 없이 기대 문단을 돌려준다.
 4. 근거 없는 메모, 근거 종류 없는 메모, 1MB 넘는 첨부가 각각 `what`·`fix`와 함께 거부된다.
 5. `wiki_memo`로 올린 글이 다음 사서 회차 뒤 `wiki_receipt`에서 `installed`가 되고, 꼬리줄에 올린 사람이 있다. `replaces`가 반영된다.
 6. 15개 토큰으로 동시에 `wiki_ask`를 보내 실패 0건(씽크패드 실측: 15명 동시 최대 1.00초, 색인 없을 때 5.56초. Rocky에서 다시 잰다).
@@ -135,10 +139,23 @@ wiki rocky token list
 
 - 언어와 라이브러리: Rust, 공식 MCP SDK `rmcp` 3.12(Streamable HTTP, 상태 없는 JSON 응답), `axum` 0.8.
 - 띄우기: `wiki rocky serve --bind 127.0.0.1:8765` → `http://<주소>/mcp`. 모든 요청은 `Authorization: Bearer <토큰>`을 확인하고, 토큰 파일은 요청마다 다시 읽으므로 `revoke`가 바로 적용된다.
-- 된 것: `wiki_ask`(지금 `wiki ask`와 같은 JSON), `wiki_memo`(근거 종류·올린 사람·첨부 1MB), `wiki_receipt`(본인 것만), 토큰 발급·끊기·목록, 토큰 없음·틀림·끊김 401.
+- 된 것: `wiki_ask`(엄격 기준, `similar`, `coverage`, 동의어 표), `wiki_memo`(근거 종류·올린 사람·첨부 1MB), `wiki_receipt`(본인 것만), 토큰 발급·끊기·목록, 토큰 없음·틀림·끊김 401.
 - `private` 메모는 설정 `[limits] private_folder`가 있어야 받는다.
-- 안 된 것: HTTPS, 루프백 밖 주소 허용, `found`/`similar` 엄격 출력, 찾기 결과의 `evidence_kind`·`author`, 근거 위치 존재 확인, 관리자 도구, 사용 기록, Linux 빌드, SVN→Jenkins 빌드·자동 배포.
+- 안 된 것: HTTPS, 루프백 밖 주소 허용, 찾기 결과의 `evidence_kind`·`author`, 근거 위치 존재 확인, 관리자 도구, 사용 기록, Linux 빌드, SVN→Jenkins 빌드·자동 배포.
 - 확인 못 한 것: 실제 사서 회차 뒤 `installed`와 `replaces` 반영(사서 회차는 모델을 부르므로 시험하지 않았다).
+
+## 질문 시험지 결과 (2026-11-30, 임시)
+
+가상 위키(주제 7개, 문단 14개, 지어낸 사내 사실)와 질문 30개로 후보 기준 4개를 같은 조건에서 비교했다. 동의어 표는 `jenkins=젠킨스`, `svn=서브버전=subversion`, `프린터=복합기`.
+
+| 기준 | 맞음 | 거짓 찾음 | 놓침 | 엉뚱한 문단 섞임 |
+|---|---|---|---|---|
+| A 2개 이상(한 낱말 질문은 1개) | 27/30 | 1 | 1 | 1 |
+| B 60% 이상 | 24/30 | 1 | 5 | 0 |
+| C 절반 이상 | 20/30 | 3 | 0 | 7 |
+| D 2개 이상이면서 절반 이상 | 27/30 | 1 | 1 | 1 |
+
+A와 D가 같아 더 단순한 A를 임시 기준으로 했다. 남은 틀림: "스테이징 서버 주소"(주소가 없는데 찾음), "VPN 끊김"(본문 "끊기면"과 안 맞아 놓침), "SVN 저장소 주소가 뭐예요"(Jenkins 플러그인 문단이 섞임). 실제 질문으로 만든 시험지로 다시 정한다.
 
 ## 아직 정하지 않은 것
 
