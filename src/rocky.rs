@@ -447,13 +447,7 @@ impl ServerHandler for Librarian {
 }
 
 fn ask(person: String, question: String, history: bool, limit: usize) -> Result<Value> {
-    let mut c = config(&Cmd::Ask {
-        to: None,
-        history,
-        answer: false,
-        limit,
-        question: question.clone(),
-    })?;
+    let mut c = rocky_config()?;
     c.reveal_private = true;
     let synonyms = synonyms()?;
     let hidden = disabled(&c.state)?.into_keys().collect();
