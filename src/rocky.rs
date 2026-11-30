@@ -195,7 +195,6 @@ fn disabled(state: &Path) -> Result<DisabledList> {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct AskRequest {
     #[schemars(description = "찾을 질문 (필수)")]
-    #[serde(default)]
     question: String,
     #[schemars(description = "돌려받을 최대 문단 수, 기본 5")]
     limit: Option<usize>,
@@ -220,18 +219,14 @@ struct MemoRequest {
     #[schemars(
         description = "제목 (필수). 파일 이름에 들어가므로 / \\ : 같은 문자는 쓰지 않습니다"
     )]
-    #[serde(default)]
     title: String,
     #[schemars(
         description = "근거 (필수). 위치(raw/…, wiki/….md, p-…, 접수 번호)는 백틱으로 감쌉니다"
     )]
-    #[serde(default)]
     evidence: String,
     #[schemars(description = "본문 (필수)")]
-    #[serde(default)]
     body: String,
     #[schemars(description = "근거 종류 (필수): 실행, 사용자, 자료, AI 의견 가운데 하나 이상")]
-    #[serde(default)]
     evidence_kind: Vec<String>,
     #[schemars(description = "대체할 문단 번호(p-…) 또는 접수 번호 목록")]
     replaces: Option<Vec<String>>,
