@@ -38,7 +38,7 @@ bearer_token_env_var = "WIKI_TOKEN"
 ```
 
 - 사내 인증서를 PC가 믿지 않으면 Claude Code는 `NODE_EXTRA_CA_CERTS`에 사내 CA 파일을 준다.
-- 위 두 설정은 공식 문서에서 읽은 것이다. 실제 연결은 아직 시험하지 않았다(아래 "확인 방법" 1).
+- Claude Code 연결은 씽크패드 로컬 http 주소로 시험했다(맞는 토큰 Connected, 틀린 토큰 401). Codex와 HTTPS 연결은 아직 시험하지 않았다.
 - 사내망 밖에서는 연결되지 않고 오류로 끝난다. 로컬 사본으로 대신 답하지 않는다.
 
 ## 도구
@@ -108,12 +108,12 @@ bearer_token_env_var = "WIKI_TOKEN"
 ## 토큰 (관리자 쪽)
 
 ```
-python admin.py token issue --person 사용자A
-python admin.py token revoke --person 사용자A
-python admin.py token list
+wiki rocky token issue --person 사용자A
+wiki rocky token revoke --person 사용자A
+wiki rocky token list
 ```
 
-- `issue`는 토큰을 한 번만 보여 준다. 서버는 해시만 저장한다.
+- `issue`는 토큰을 한 번만 보여 준다. 서버는 sha256 해시만 `<state_dir>/rocky-tokens.json`에 저장한다.
 - `revoke`는 바로 끊는다. 같은 사람에게 새 토큰을 다시 줄 수 있다.
 - 매일 보고에 토큰별 찾기·올리기 횟수가 나온다. 질문 글은 남기지 않는다.
 
@@ -128,8 +128,14 @@ python admin.py token list
 7. `private` 메모가 모델 호출 기록과 원격 백업 목록에 없다.
 8. 질문 글이 서버 기록·DB 어디에도 없다.
 
+## 구현 상태
+
+- 언어와 라이브러리: Rust, 공식 MCP SDK `rmcp` 3.12(Streamable HTTP, 상태 없는 JSON 응답), `axum` 0.8.
+- 띄우기: `wiki rocky serve --bind 127.0.0.1:8765` → `http://<주소>/mcp`. 모든 요청은 `Authorization: Bearer <토큰>`을 확인하고, 토큰 파일은 요청마다 다시 읽으므로 `revoke`가 바로 적용된다.
+- 된 것: `wiki_ask`(지금 `wiki ask`와 같은 JSON), 토큰 발급·끊기·목록, 토큰 없음·틀림·끊김 401.
+- 안 된 것: HTTPS, 루프백 밖 주소 허용, `found`/`similar` 엄격 출력, `evidence_kind`·`author`, `wiki_memo`, `wiki_receipt`, 관리자 도구, 사용 기록, Linux 빌드, SVN→Jenkins 빌드·자동 배포.
+
 ## 아직 정하지 않은 것
 
-- 구현 언어와 MCP 서버 라이브러리(오픈소스 SDK를 먼저 찾는다).
 - 사내 주소, 사내 인증서 발급 방식.
 - 찾기 엄격 기준과 동의어 표의 첫 내용(질문 시험지로 정함).

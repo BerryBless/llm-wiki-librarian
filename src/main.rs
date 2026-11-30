@@ -31,6 +31,7 @@ use remedy::{Fix, problem};
 mod librarian;
 mod lint;
 mod protect;
+mod rocky;
 mod search;
 mod service;
 mod settings;
@@ -205,6 +206,11 @@ enum Cmd {
     Store {
         #[command(subcommand)]
         action: store::Action,
+    },
+    #[command(about = "Rocky 사내 MCP 입구와 개인 토큰을 다룹니다")]
+    Rocky {
+        #[command(subcommand)]
+        action: rocky::Action,
     },
     #[command(about = "현재 상태를 보관한 뒤 지정한 회차의 사본으로 복원합니다")]
     Restore {
@@ -675,11 +681,12 @@ fn config(cmd: &Cmd) -> Result<Config> {
         .trim()
         .to_string();
     let store = store::settings(&doc, &remote)?;
-    let model_entry = if ask.is_some() || matches!(cmd, Cmd::Ask { answer: false, .. }) {
-        None
-    } else {
-        entry
-    };
+    let model_entry =
+        if ask.is_some() || matches!(cmd, Cmd::Ask { answer: false, .. } | Cmd::Rocky { .. }) {
+            None
+        } else {
+            entry
+        };
     let (model, backend) = model::Backend::parse(model_entry, &state, &vault_root)?;
     let editor = settings::editor(&doc, &wiki)?;
     if doc.get("editor").is_some() || matches!(cmd, Cmd::EditorNotice { .. }) {
@@ -1507,6 +1514,7 @@ fn execute(args: Cli) -> Result<Value> {
         Cmd::Lint => Fix::Config,
         Cmd::Protect { .. } => Fix::Protect,
         Cmd::Ask { .. } => Fix::Ask,
+        Cmd::Rocky { .. } => Fix::Usage,
         Cmd::Run { .. } | Cmd::Claim { .. } | Cmd::Serve { .. } => Fix::Run,
         Cmd::Trial { .. } => Fix::Trial,
         Cmd::Restore { .. } => Fix::Restore,
@@ -1655,6 +1663,7 @@ fn execute(args: Cli) -> Result<Value> {
             Cmd::Run { dry_run } => librarian::run(&c, dry_run),
             Cmd::Restore { runs_back, dry_run } => storage::restore(&c, runs_back, dry_run),
             Cmd::Store { action } => store::command(&c, action),
+            Cmd::Rocky { action } => rocky::command(&c, action),
             Cmd::Trial { show_responses, .. } => trial::trial(&c, show_responses),
         }
     };
