@@ -153,7 +153,11 @@ struct Person {
 }
 
 fn holder_of(state: &Path, header: Option<&str>) -> Result<Option<Person>> {
-    let Some(token) = header.and_then(|h| h.strip_prefix("Bearer ")) else {
+    let Some(token) = header
+        .and_then(|h| h.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, token)| token)
+    else {
         return Ok(None);
     };
     let wanted = digest(token.trim());
@@ -625,11 +629,16 @@ fn write_attachments(dir: &Path, list: Vec<Attachment>) -> Result<Vec<PathBuf>> 
                 Some(r#"경로 구분자(/ \)나 : * ? " < > | 없이 파일 이름만 적으십시오"#.into()),
             ));
         }
-        if a.base64.len() > MAX_ATTACHMENT_BYTES.div_ceil(3) * 4 + 4 {
+        let text: String = a
+            .base64
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
+        if text.len() > MAX_ATTACHMENT_BYTES.div_ceil(3) * 4 {
             return Err(too_big(&a.name));
         }
         let bytes = base64::engine::general_purpose::STANDARD
-            .decode(a.base64.trim())
+            .decode(&text)
             .map_err(|_| {
                 remedy::advised(
                     format!("첨부 내용이 base64가 아닙니다: {}", a.name),
@@ -672,12 +681,20 @@ fn receipt_state(person: String, receipt: String) -> Result<Value> {
     Ok(match found.target {
         search::Target::Waiting => json!({"receipt": receipt, "state": "accepted"}),
         search::Target::Held => {
-            let reason = [
+            let mut reason = None;
+            for p in [
                 format!("inbox/보류/{name}.reason"),
                 format!("inbox/보류/{PRIVATE_DIR}/{name}.reason"),
-            ]
-            .iter()
-            .find_map(|p| fs::read_to_string(c.wiki.join(p)).ok());
+            ] {
+                match fs::read_to_string(c.wiki.join(&p)) {
+                    Ok(text) => {
+                        reason = Some(text);
+                        break;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(anyhow::Error::from(e).context(format!("보류 사유를 읽지 못했습니다: {p}"))),
+                }
+            }
             json!({"receipt": receipt, "state": "held", "reason": reason})
         }
         search::Target::Current(paragraphs) => json!({
@@ -751,11 +768,14 @@ fn disable(admin: String, target: String, reason: String) -> Result<Value> {
     }
     let _lock = disabled_lock(&c)?;
     let mut list = disabled(&c.state)?;
-    list.entry(target).or_insert(Disabled {
-        by: admin,
-        at: kst().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
-        reason,
-    });
+    list.insert(
+        target,
+        Disabled {
+            by: admin,
+            at: kst().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+            reason,
+        },
+    );
     storage::write_json(&disabled_path(&c.state), &list)?;
     Ok(disabled_value(&list))
 }
