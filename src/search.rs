@@ -267,6 +267,22 @@ pub fn sources_of(db: &Connection, targets: &BTreeSet<String>) -> Result<BTreeSe
     Ok(sources)
 }
 
+pub fn predecessors(db: &Connection, ids: &BTreeSet<String>) -> Result<BTreeSet<String>> {
+    let mut stmt =
+        db.prepare("SELECT id FROM paragraphs WHERE json_extract(record, '$.replaced_by')=?1")?;
+    let mut found = BTreeSet::new();
+    let mut todo: Vec<String> = ids.iter().cloned().collect();
+    while let Some(id) = todo.pop() {
+        for older in stmt.query_map([&id], |r| r.get::<_, String>(0))? {
+            let older = older?;
+            if found.insert(older.clone()) {
+                todo.push(older);
+            }
+        }
+    }
+    Ok(found)
+}
+
 pub(super) fn records(db: &Connection, id: &str) -> Result<Vec<Paragraph>> {
     let records = db
         .prepare("SELECT record FROM paragraphs WHERE id=? ORDER BY file LIMIT 2")?

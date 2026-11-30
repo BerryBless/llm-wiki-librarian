@@ -671,9 +671,14 @@ fn ask_in(
     let mut items = Vec::new();
     let mut weak = Vec::new();
     let mut strong_count = 0;
+    let older = match strict {
+        Some(s) => search::predecessors(&db, s.disabled)?,
+        None => BTreeSet::new(),
+    };
     let hidden_sources = match strict {
         Some(s) => {
             let mut targets = s.disabled.clone();
+            targets.extend(older.iter().cloned());
             let paths = db
                 .prepare("SELECT path FROM files")?
                 .query_map([], |r| r.get::<_, String>(0))?
@@ -687,7 +692,9 @@ fn ask_in(
         let hidden = strict.is_some_and(|s| match &f {
             Fragment::Title { path, .. } => s.disabled.contains(path),
             Fragment::Body(m) => {
-                s.disabled.contains(&m.paragraph.path) || s.disabled.contains(&m.paragraph.id)
+                s.disabled.contains(&m.paragraph.path)
+                    || s.disabled.contains(&m.paragraph.id)
+                    || older.contains(&m.paragraph.id)
             }
         });
         if hidden {
@@ -783,7 +790,7 @@ fn ask_in(
     let mut raw = Vec::new();
     let mut raw_excluded = 0;
     if !answer && c.scope.is_none() {
-        let (hits, skipped) = search::raw_lookup(&mut db, c, q, limit)?;
+        let (hits, skipped) = search::raw_lookup(&mut db, c, &query, limit)?;
         raw_excluded = skipped;
         let mut budget = c.ask_chars;
         for hit in hits {
