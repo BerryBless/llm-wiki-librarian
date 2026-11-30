@@ -267,11 +267,18 @@ pub fn sources_of(db: &Connection, targets: &BTreeSet<String>) -> Result<BTreeSe
     Ok(sources)
 }
 
-pub fn predecessors(db: &Connection, ids: &BTreeSet<String>) -> Result<BTreeSet<String>> {
-    let mut stmt =
-        db.prepare("SELECT id FROM paragraphs WHERE json_extract(record, '$.replaced_by')=?1")?;
+pub fn predecessors(db: &Connection, disabled: &BTreeSet<String>) -> Result<BTreeSet<String>> {
+    let mut stmt = db.prepare("SELECT id FROM paragraphs WHERE replaced_by=?1")?;
+    let mut in_file = db.prepare(
+        "SELECT paragraphs.id FROM paragraphs JOIN files ON files.id=paragraphs.file WHERE files.path=?1",
+    )?;
+    let mut todo: Vec<String> = disabled.iter().cloned().collect();
+    for target in disabled {
+        for id in in_file.query_map([target], |r| r.get::<_, String>(0))? {
+            todo.push(id?);
+        }
+    }
     let mut found = BTreeSet::new();
-    let mut todo: Vec<String> = ids.iter().cloned().collect();
     while let Some(id) = todo.pop() {
         for older in stmt.query_map([&id], |r| r.get::<_, String>(0))? {
             let older = older?;

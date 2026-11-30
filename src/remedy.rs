@@ -230,10 +230,10 @@ impl Fix {
                 "회사·고객의 문서, 도면, 계약서, 개인정보나 비밀값이 보이는 것은 private: true. 직접 만든 다이어그램, 시험 결과 화면, 위키·사서 화면은 private: false."
             }
             Self::AmbiguousParagraph => {
-                "wiki_ask를 history: true로 불러 같은 번호가 나온 문서 경로를 확인하고 관리자에게 알리십시오."
+                "wiki_ask를 history: true로 불러 같은 번호가 나온 문서 경로를 확인하고 Rocky 서버 운영자에게 알리십시오."
             }
             Self::Busy => "실행 중인 사서 작업이 끝난 뒤 다시 부르십시오.",
-            Self::Config | Self::Held => "오류 내용을 Rocky 서버 관리자에게 알리십시오.",
+            Self::Config | Self::Held => "오류 내용을 Rocky 서버 운영자에게 알리십시오.",
             _ => self.text(),
         }
     }
