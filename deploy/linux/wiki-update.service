@@ -1,0 +1,7 @@
+[Unit]
+Description=Update the wiki librarian binary
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/wiki-update update
+TimeoutStartSec=10min

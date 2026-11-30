@@ -1,0 +1,42 @@
+filters:
+  and:
+    - file.ext == "md"
+    - type == "task"
+    - file.inFolder(__DIR__)
+formulas:
+  isOpen: note.status != "completed" && note.status != "archived"
+  doneAge: if(note.completedDate, (today() - date(note.completedDate.toString())).days.round(0), 0)
+  shown: formula.isOpen || note.status == "archived" || formula.doneAge <= __HIDE_DAYS__
+  stateLabel: if(note.status == "completed", "완료", if(note.status == "inProgress", "진행", if(note.status == "archived", "보관", "시작 전")))
+  projectName: note.project.toString().replace("[[", "").replace("]]", "")
+  gap: if(!note.owner, "owner ", "") + if(!note.doneWhen, "doneWhen", "")
+  cardMeta: formula.projectName + "  |  " + note.owner + if(note.practice, " (연습)", "")
+properties:
+  formula.cardMeta: {displayName: 프로젝트 · 담당}
+  formula.projectName: {displayName: 프로젝트}
+  note.description: {displayName: 설명}
+  formula.gap: {displayName: 빈칸}
+  file.name: {displayName: 태스크}
+  note.owner: {displayName: 담당}
+  note.doneWhen: {displayName: 끝났다고 말할 기준}
+  formula.stateLabel: {displayName: 상태}
+views:
+  - type: table
+    name: 🗂 프로젝트별
+    filters: {and: [formula.shown]}
+    groupBy: {property: formula.projectName, direction: ASC}
+    order: [file.name, formula.stateLabel, note.owner, note.description]
+  - type: kanban
+    name: 📋 상태 보드
+    filters: {and: [formula.shown]}
+    groupBy: {property: status, direction: ASC}
+    groupOrder: [unread, inProgress, completed, archived]
+    order: [file.name, formula.cardMeta]
+    columnWidth: 260
+  - type: table
+    name: 🙋 사용자 몫
+    filters: {and: [formula.isOpen, 'note.owner == "사용자"']}
+    order: [file.name, formula.projectName, note.description]
+  - type: table
+    name: 🕳 빈칸 찾기
+    filters: {and: [formula.isOpen, 'formula.gap != ""']}

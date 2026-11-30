@@ -1,0 +1,95 @@
+use super::*;
+use std::collections::BTreeMap;
+use std::io::ErrorKind;
+
+type Counts = BTreeMap<String, u64>;
+
+fn read(path: &Path) -> Result<Counts> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Counts::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn record(c: &Config, values: &[(&str, u64)]) -> Result<()> {
+    let dir = c.state.join("runs/daily");
+    fs::create_dir_all(&dir)?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(c.state.join("daily.lock"))?;
+    lock.lock()?;
+    let path = dir.join(format!("{}.json", kst().date_naive()));
+    let mut counts = read(&path)?;
+    for &(name, amount) in values {
+        *counts.entry(name.into()).or_default() += amount;
+    }
+    *counts.entry("model_calls".into()).or_default() += c.sent.borrow().len() as u64;
+    for usage in c.usage.borrow().iter() {
+        for name in [
+            "input_tokens",
+            "output_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+        ] {
+            if let Some(n) = usage[name].as_u64() {
+                *counts.entry(name.into()).or_default() += n;
+            }
+        }
+    }
+    storage::write_json(&path, &counts)
+}
+
+pub fn ask(c: &Config, found: bool) -> Result<()> {
+    record(c, &[("asks", 1), ("found", u64::from(found))])
+}
+
+pub fn round(c: &Config, applied: usize, held: usize, without_model: usize) -> Result<()> {
+    record(
+        c,
+        &[
+            ("applied", applied as u64),
+            ("held", held as u64),
+            ("without_model", without_model as u64),
+        ],
+    )
+}
+
+pub fn recent(c: &Config) -> Result<String> {
+    let mut sum = Counts::new();
+    let today = kst().date_naive();
+    for days in 0..7 {
+        let date = today - chrono::Duration::days(days);
+        for (key, n) in read(&c.state.join(format!("runs/daily/{date}.json")))? {
+            *sum.entry(key).or_default() += n;
+        }
+    }
+    let n = |key: &str| sum.get(key).copied().unwrap_or(0);
+    let ratio = |a: u64, b: u64| {
+        if b == 0 {
+            "집계 없음".into()
+        } else {
+            format!("{:.1}%", 100.0 * a as f64 / b as f64)
+        }
+    };
+    let decided = n("applied") + n("held");
+    Ok(format!(
+        "질문 {}건 · 찾음 {}건 ({})\n\n메모 반영 {}건 ({}) · 보류 {}건 ({}) · 모델 없이 처리 {}건\n\n모델 호출 {}회 · 보고된 입력 {}토큰 · 출력 {}토큰 · 캐시 읽기 {}토큰 · 캐시 생성 {}토큰",
+        n("asks"),
+        n("found"),
+        ratio(n("found"), n("asks")),
+        n("applied"),
+        ratio(n("applied"), decided),
+        n("held"),
+        ratio(n("held"), decided),
+        n("without_model"),
+        n("model_calls"),
+        n("input_tokens"),
+        n("output_tokens"),
+        n("cache_read_input_tokens"),
+        n("cache_creation_input_tokens")
+    ))
+}

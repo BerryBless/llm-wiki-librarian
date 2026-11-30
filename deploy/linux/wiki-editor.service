@@ -1,0 +1,11 @@
+[Unit]
+Description=Review current wiki paragraphs
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/wiki editor-run -- --model claude-sonnet-5-5 --tools Read,Glob,Grep,Bash \
+    --allowedTools Read Glob Grep "Bash(ls:*)" "Bash(cat:*)" "Bash(grep:*)" "Bash(systemctl --user status:*)" \
+    "Bash(git log:*)" "Bash(wiki ask:*)" "Bash(wiki lint)" "Bash(wiki held:*)" "Bash(wiki memo --editor:*)" \
+    "Bash(wiki editor-record:*)" "Bash(wiki editor-report --dry-run)" --disallowedTools Write Edit NotebookEdit WebFetch WebSearch
+TimeoutStartSec=1h

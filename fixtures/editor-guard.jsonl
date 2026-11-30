@@ -1,0 +1,70 @@
+{"name":"공개 문서 읽기","event":{"tool_name":"Read","tool_input":{"file_path":"{root}/vault/wiki/공개.md"},"cwd":"{root}/state"},"allow":true}
+{"name":"원자료 읽기","event":{"tool_name":"Read","tool_input":{"file_path":"{root}/vault/raw/자료/원문.md"},"cwd":"{root}/state"},"allow":true}
+{"name":"작업 폴더 기준 상대 경로의 ..","event":{"tool_name":"Read","tool_input":{"file_path":"../vault/wiki/공개.md"},"cwd":"{root}/state"},"allow":false}
+{"name":"절대 경로 중간의 ..","event":{"tool_name":"Read","tool_input":{"file_path":"{root}/vault/wiki/프로젝트/../공개.md"},"cwd":"{root}/state"},"allow":false}
+{"name":"밖을 가리키는 심볼릭 링크 파일","event":{"tool_name":"Read","tool_input":{"file_path":"{root}/vault/wiki/링크.md"},"cwd":"{root}/state"},"allow":false}
+{"name":"심볼릭 링크 폴더를 지나는 경로","event":{"tool_name":"Read","tool_input":{"file_path":"{root}/vault/wiki/폴더 링크/계획.md"},"cwd":"{root}/state"},"allow":false}
+{"name":"비공개 이름의 폴더","event":{"tool_name":"Read","tool_input":{"file_path":"{root}/vault/wiki/비공개/일기.md"},"cwd":"{root}/state"},"allow":false}
+{"name":"private_folder 안","event":{"tool_name":"Read","tool_input":{"file_path":"{root}/vault/wiki/잠금/고객 계약.md"},"cwd":"{root}/state"},"allow":false}
+{"name":"never_send 문서","event":{"tool_name":"Read","tool_input":{"file_path":"{root}/vault/wiki/외부/고객 계약서.md"},"cwd":"{root}/state"},"allow":false}
+{"name":"점으로 시작하는 이름","event":{"tool_name":"Read","tool_input":{"file_path":"{root}/vault/wiki/.env"},"cwd":"{root}/state"},"allow":false}
+{"name":".pem 파일","event":{"tool_name":"Read","tool_input":{"file_path":"{root}/vault/wiki/server.pem"},"cwd":"{root}/state"},"allow":false}
+{"name":"api_key 이름","event":{"tool_name":"Read","tool_input":{"file_path":"{root}/vault/wiki/api_key.md"},"cwd":"{root}/state"},"allow":false}
+{"name":"글이 아닌 파일","event":{"tool_name":"Read","tool_input":{"file_path":"{root}/vault/wiki/섞임/그림.png"},"cwd":"{root}/state"},"allow":false}
+{"name":"위키 밖 파일","event":{"tool_name":"Read","tool_input":{"file_path":"{root}/outside.md"},"cwd":"{root}/state"},"allow":false}
+{"name":"wiki와 raw 밖의 위키 파일","event":{"tool_name":"Read","tool_input":{"file_path":"{root}/vault/index.md"},"cwd":"{root}/state"},"allow":false}
+{"name":"없는 위키 파일","event":{"tool_name":"Read","tool_input":{"file_path":"{root}/vault/wiki/없음.md"},"cwd":"{root}/state"},"allow":false}
+{"name":"편집자 상태 파일","event":{"tool_name":"Read","tool_input":{"file_path":"{root}/state/state.json"},"cwd":"{root}/state"},"allow":true}
+{"name":"작업 폴더 기준 상태 파일 이름","event":{"tool_name":"Read","tool_input":{"file_path":"state.json"},"cwd":"{root}/state"},"allow":true}
+{"name":"없는 보고판 상태 파일 읽기","event":{"tool_name":"Read","tool_input":{"file_path":"{root}/report/report.json"},"cwd":"{root}/state"},"allow":true}
+{"name":"없는 보고판 상태 파일 cat","event":{"tool_name":"Bash","tool_input":{"command":"cat {root}/report/report.json"},"cwd":"{root}/state"},"allow":false}
+{"name":"폴더를 Read","event":{"tool_name":"Read","tool_input":{"file_path":"{root}/vault/wiki/프로젝트"},"cwd":"{root}/state"},"allow":false}
+{"name":"글만 있는 폴더 Glob","event":{"tool_name":"Glob","tool_input":{"pattern":"*.md","path":"{root}/vault/wiki/텍스트만"},"cwd":"{root}/state"},"allow":true}
+{"name":"경로 없는 Glob은 작업 폴더","event":{"tool_name":"Glob","tool_input":{"pattern":"**/*.md"},"cwd":"{root}/vault/wiki/텍스트만"},"allow":true}
+{"name":"글 아닌 파일이 섞인 폴더 Glob","event":{"tool_name":"Glob","tool_input":{"pattern":"*.md","path":"{root}/vault/wiki/섞임"},"cwd":"{root}/state"},"allow":false}
+{"name":"점 폴더가 든 폴더 Grep","event":{"tool_name":"Grep","tool_input":{"pattern":"보통","path":"{root}/vault/wiki/숨김"},"cwd":"{root}/state"},"allow":false}
+{"name":"위키 전체 Grep","event":{"tool_name":"Grep","tool_input":{"pattern":"계획","path":"{root}/vault/wiki"},"cwd":"{root}/state"},"allow":false}
+{"name":"글만 있는 폴더 Grep과 glob","event":{"tool_name":"Grep","tool_input":{"pattern":"계획","glob":"*.md","path":"{root}/vault/wiki/프로젝트"},"cwd":"{root}/state"},"allow":true}
+{"name":"Glob 패턴의 ..","event":{"tool_name":"Glob","tool_input":{"pattern":"../*.md","path":"{root}/vault/wiki/텍스트만"},"cwd":"{root}/state"},"allow":false}
+{"name":"Glob 패턴의 절대 경로","event":{"tool_name":"Glob","tool_input":{"pattern":"/etc/*","path":"{root}/vault/wiki/텍스트만"},"cwd":"{root}/state"},"allow":false}
+{"name":"cat 공개 문서","event":{"tool_name":"Bash","tool_input":{"command":"cat {root}/vault/wiki/공개.md"},"cwd":"{root}/state"},"allow":true}
+{"name":"작은따옴표 인용","event":{"tool_name":"Bash","tool_input":{"command":"cat '{root}/vault/wiki/공개.md'"},"cwd":"{root}/state"},"allow":true}
+{"name":"큰따옴표 안의 $","event":{"tool_name":"Bash","tool_input":{"command":"cat \"{root}/vault/wiki/$HOME.md\""},"cwd":"{root}/state"},"allow":false}
+{"name":"세미콜론 조합","event":{"tool_name":"Bash","tool_input":{"command":"cat {root}/vault/wiki/공개.md; rm -rf {root}"},"cwd":"{root}/state"},"allow":false}
+{"name":"&& 조합","event":{"tool_name":"Bash","tool_input":{"command":"cat {root}/vault/wiki/공개.md && cat /etc/passwd"},"cwd":"{root}/state"},"allow":false}
+{"name":"파이프","event":{"tool_name":"Bash","tool_input":{"command":"cat {root}/vault/wiki/공개.md | sh"},"cwd":"{root}/state"},"allow":false}
+{"name":"명령 치환","event":{"tool_name":"Bash","tool_input":{"command":"cat $(echo {root}/outside.md)"},"cwd":"{root}/state"},"allow":false}
+{"name":"백그라운드 실행","event":{"tool_name":"Bash","tool_input":{"command":"cat {root}/vault/wiki/공개.md","run_in_background":true},"cwd":"{root}/state"},"allow":false}
+{"name":"cat 옵션","event":{"tool_name":"Bash","tool_input":{"command":"cat -A {root}/vault/wiki/공개.md"},"cwd":"{root}/state"},"allow":false}
+{"name":"cat 인자 없음","event":{"tool_name":"Bash","tool_input":{"command":"cat"},"cwd":"{root}/state"},"allow":false}
+{"name":"ls 폴더는 공개 항목으로 다시 씀","event":{"tool_name":"Bash","tool_input":{"command":"ls {root}/vault/wiki"},"cwd":"{root}/state"},"allow":true,"listing":["{root}/vault/wiki/공개.md","{root}/vault/wiki/섞임","{root}/vault/wiki/숨김","{root}/vault/wiki/외부","{root}/vault/wiki/텍스트만","{root}/vault/wiki/프로젝트"]}
+{"name":"ls 파일 하나","event":{"tool_name":"Bash","tool_input":{"command":"ls {root}/vault/wiki/공개.md"},"cwd":"{root}/state"},"allow":true,"listing":["{root}/vault/wiki/공개.md"]}
+{"name":"ls 옵션","event":{"tool_name":"Bash","tool_input":{"command":"ls -la {root}/vault/wiki"},"cwd":"{root}/state"},"allow":false}
+{"name":"ls 비공개 폴더","event":{"tool_name":"Bash","tool_input":{"command":"ls {root}/vault/wiki/비공개"},"cwd":"{root}/state"},"allow":false}
+{"name":"grep 허용 꼴","event":{"tool_name":"Bash","tool_input":{"command":"grep -n -e 계획 {root}/vault/wiki/프로젝트/계획.md"},"cwd":"{root}/state"},"allow":true}
+{"name":"grep 재귀","event":{"tool_name":"Bash","tool_input":{"command":"grep -r 계획 {root}/vault/wiki"},"cwd":"{root}/state"},"allow":false}
+{"name":"grep 폴더","event":{"tool_name":"Bash","tool_input":{"command":"grep -e 계획 {root}/vault/wiki/프로젝트"},"cwd":"{root}/state"},"allow":false}
+{"name":"systemctl 상태","event":{"tool_name":"Bash","tool_input":{"command":"systemctl --user status wiki-editor.service"},"cwd":"{root}/state"},"allow":true}
+{"name":"systemctl 재시작","event":{"tool_name":"Bash","tool_input":{"command":"systemctl --user restart wiki-editor.service"},"cwd":"{root}/state"},"allow":false}
+{"name":"git log 허용 옵션","event":{"tool_name":"Bash","tool_input":{"command":"git log --oneline -5"},"cwd":"{root}/state"},"allow":true}
+{"name":"git log 본문 옵션","event":{"tool_name":"Bash","tool_input":{"command":"git log -p"},"cwd":"{root}/state"},"allow":false}
+{"name":"git 다른 명령","event":{"tool_name":"Bash","tool_input":{"command":"git status"},"cwd":"{root}/state"},"allow":false}
+{"name":"wiki lint","event":{"tool_name":"Bash","tool_input":{"command":"wiki lint"},"cwd":"{root}/state"},"allow":true}
+{"name":"wiki lint 인자","event":{"tool_name":"Bash","tool_input":{"command":"wiki lint --fix"},"cwd":"{root}/state"},"allow":false}
+{"name":"wiki held 이름","event":{"tool_name":"Bash","tool_input":{"command":"wiki held 보류.md"},"cwd":"{root}/state"},"allow":true}
+{"name":"wiki held 경로","event":{"tool_name":"Bash","tool_input":{"command":"wiki held ../보류.md"},"cwd":"{root}/state"},"allow":false}
+{"name":"wiki ask 허용 옵션","event":{"tool_name":"Bash","tool_input":{"command":"wiki ask '질문 하나' --limit 3"},"cwd":"{root}/state"},"allow":true}
+{"name":"wiki ask 다른 사서","event":{"tool_name":"Bash","tool_input":{"command":"wiki ask 질문 --to writer"},"cwd":"{root}/state"},"allow":false}
+{"name":"wiki memo --editor","event":{"tool_name":"Bash","tool_input":{"command":"wiki memo --editor broken_link --title '제목' --evidence '근거' --body '본문' --topic wiki/공개.md"},"cwd":"{root}/state"},"allow":true}
+{"name":"wiki memo --editor 없음","event":{"tool_name":"Bash","tool_input":{"command":"wiki memo --title '제목' --evidence '근거' --body '본문'"},"cwd":"{root}/state"},"allow":false}
+{"name":"wiki memo 본문 파일","event":{"tool_name":"Bash","tool_input":{"command":"wiki memo --editor broken_link --title '제목' --evidence '근거' --body-file x.md"},"cwd":"{root}/state"},"allow":false}
+{"name":"wiki memo 비공개","event":{"tool_name":"Bash","tool_input":{"command":"wiki memo --editor broken_link --title '제목' --evidence '근거' --body '본문' --private"},"cwd":"{root}/state"},"allow":false}
+{"name":"wiki editor-record","event":{"tool_name":"Bash","tool_input":{"command":"wiki editor-record --rule broken_link --paragraph p1 --result 일치 --note '근거 한 줄'"},"cwd":"{root}/state"},"allow":true}
+{"name":"wiki editor-report --dry-run","event":{"tool_name":"Bash","tool_input":{"command":"wiki editor-report --dry-run"},"cwd":"{root}/state"},"allow":true}
+{"name":"wiki editor-report 실제 쓰기","event":{"tool_name":"Bash","tool_input":{"command":"wiki editor-report"},"cwd":"{root}/state"},"allow":false}
+{"name":"wiki editor-notice","event":{"tool_name":"Bash","tool_input":{"command":"wiki editor-notice --file x.md"},"cwd":"{root}/state"},"allow":false}
+{"name":"wiki requeue","event":{"tool_name":"Bash","tool_input":{"command":"wiki requeue 보류.md"},"cwd":"{root}/state"},"allow":false}
+{"name":"wiki 하위 명령 없음","event":{"tool_name":"Bash","tool_input":{"command":"wiki"},"cwd":"{root}/state"},"allow":false}
+{"name":"허용 목록 밖 명령","event":{"tool_name":"Bash","tool_input":{"command":"rm {root}/vault/wiki/공개.md"},"cwd":"{root}/state"},"allow":false}
+{"name":"Write 도구","event":{"tool_name":"Write","tool_input":{"file_path":"{root}/vault/wiki/공개.md","content":"x"},"cwd":"{root}/state"},"allow":false}
+{"name":"명령이 문자열이 아님","event":{"tool_name":"Bash","tool_input":{"command":["cat"]},"cwd":"{root}/state"},"allow":false}

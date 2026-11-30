@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily wiki editor
+
+[Timer]
+OnCalendar=*-*-* 04:00:00 Asia/Seoul
+Persistent=true
+
+[Install]
+WantedBy=timers.target

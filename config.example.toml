@@ -1,0 +1,168 @@
+# 위키 폴더. wiki와 index.md가 있어야 합니다.
+wiki_dir = "/srv/wiki/vault/LLM-Wiki"
+# 위키와 겹치지 않는 이 기기의 절대 경로입니다.
+state_dir = "/srv/wiki/state"
+vault_root = "/srv/wiki/vault"
+
+[ask]
+# remote = "wiki-server"
+# 원격 실행 파일의 절대 경로입니다. 원격 조회를 쓸 때 두 칸을 함께 지정합니다.
+# remote_wiki = "/home/user/.local/bin/wiki"
+
+[update]
+# 실행 파일 설치 폴더. 기본값은 사용자 홈의 .local/bin입니다.
+bin_dir = "~/.local/bin"
+# 배포 파일을 받는 GitHub 소유자/저장소입니다.
+repo = "BerryBless/llm-wiki-librarian"
+
+[limits]
+# 모델에 본문을 보내지 않을 경로의 glob 목록입니다.
+never_send = []
+# 비공개 문서를 보관할 wiki/ 아래 폴더. 생략하면 사용하지 않습니다.
+# private_folder = "wiki/비공개"
+# 첨부 파일과 PDF의 크기 상한입니다. 단위는 바이트입니다.
+max_file_bytes = 1048576
+# 1 이상의 정수입니다. 현재 문단의 본문 글자 수 합이 이 값을 넘으면 큰 문서로 보고합니다. 대체·철회된 문단은 제외합니다.
+max_topic_chars = 30000
+# 모델 판정 입력의 최대 글자 수입니다.
+judge_chars = 4000
+# 검색 문단과 출처에 쓰는 최대 글자 수입니다.
+ask_chars = 4000
+# 기존 문서로 배치할 최소 검색어 일치 비율입니다. 0보다 크고 1 이하입니다.
+placement_min_overlap = 0.6
+# 관련 문서가 없는 외부 메모를 모으는 공개 문서입니다.
+external_topic = "wiki/외부 메모.md"
+
+[backup]
+# 원격 백업 경로. 비우면 로컬 사본만 보관합니다.
+remote = ""
+
+[store]
+# 큰 첨부와 동영상을 보관할 rclone 원격의 전용 폴더입니다. 생략하면 보관소를 쓰지 않고 큰 첨부를 거부합니다. [backup] remote와 겹칠 수 없습니다.
+# remote = "remote:wiki-librarian-store"
+# 메모에 붙일 열기 주소의 틀입니다. {id}는 보관소가 알려 준 파일 ID로 바뀝니다. 생략하면 주소를 붙이지 않습니다.
+# link_template = "https://drive.google.com/file/d/{id}/view"
+# 보관소로 보낼 파일 하나의 크기 상한입니다. 단위는 바이트입니다.
+# max_bytes = 1073741824
+# 메모 한 건이 보관소로 보낼 수 있는 파일 수입니다. 1 이상의 정수입니다.
+# max_per_memo = 5
+# 파일 하나의 전송 제한 시간입니다. 넘으면 실패로 처리합니다.
+# timeout_secs = 600
+
+[trial]
+# 합성 시험 최소 통과율로 0부터 1까지입니다.
+min_pass_rate = 0.0
+
+# [model]
+# 실행 기록에 표시할 이름입니다.
+# name = "claude"
+# 표준 입출력 모델 실행 인자 배열입니다. 주소 방식과 함께 쓸 수 없습니다. 도구 차단을 통과하는 예는 model-claude.toml에 있습니다.
+# command = ["claude", "-p"]
+# 주소 방식의 API 종류입니다. 생략하면 OpenAI 호환 서버를 사용합니다.
+# api = "anthropic"
+# 주소 방식의 서버 모델 이름입니다.
+# model = "claude-sonnet-5-5"
+# 서버 주소입니다. Anthropic은 기본 주소를 사용할 수 있습니다.
+# endpoint = "http://127.0.0.1:8080/v1"
+# 서버 주소를 읽을 환경 변수 이름입니다. endpoint와 함께 지정할 수 없습니다.
+# endpoint_env = "LOCAL_LLM_BASE_URL"
+# Anthropic의 추론 강도입니다.
+# effort = "low"
+# 인증 값을 읽을 환경 변수 이름입니다. 비밀값은 설정에 적지 않습니다.
+# key_env = "ANTHROPIC_API_KEY"
+
+[librarians.infra]
+# 질문 사서가 찾을 폴더. writer의 범위는 wiki 전체입니다.
+scope = "wiki/인프라"
+# 담당 폴더의 배치 안내입니다.
+guide = "서버와 배포 기록"
+# 사서별 모델. 형식은 [model]과 같으며 생략하면 기본 모델을 씁니다.
+# model = { api = "anthropic", model = "claude-sonnet-5-5", key_env = "ANTHROPIC_API_KEY" }
+
+[editor]
+# 참이면 대기함 대신 편집자 상태 폴더에 메모를 저장합니다.
+dry_run = true
+# 위키 밖의 편집 기록 파일. 부모 폴더에 집계와 요약도 저장합니다.
+state_file = "~/.local/state/wiki-editor/state.json"
+# 위키 밖에 있는 기존 알림 폴더의 볼트 기준 상대 경로입니다.
+notice_dir = "1 PARA/노트"
+# 한국 날짜 기준 하루 철회 문단 수의 상한입니다.
+max_retracts_per_day = 10
+
+[editor.rules.broken_link]
+# 이 규칙의 메모 등록을 허용합니다.
+enabled = true
+# 하루 메모 수 상한입니다.
+per_day = 10
+
+[editor.rules.large_document]
+# 이 규칙의 메모 등록을 허용합니다.
+enabled = false
+# 하루 메모 수 상한입니다.
+per_day = 2
+
+[editor.rules.duplicate_title]
+# 이 규칙의 메모 등록을 허용합니다.
+enabled = true
+# 하루 메모 수 상한입니다.
+per_day = 5
+
+[editor.rules.duplicate_hold]
+enabled = true
+per_day = 5
+
+[editor.rules.missing_footer]
+# 이 규칙의 메모 등록을 허용합니다.
+enabled = true
+# 하루 메모 수 상한입니다.
+per_day = 10
+
+[editor.rules.external_pile]
+# 이 규칙의 메모 등록을 허용합니다.
+enabled = true
+# 하루 메모 수 상한입니다.
+per_day = 10
+
+[editor.rules.cleanup_proposal]
+# 이 규칙의 메모 등록을 허용합니다.
+enabled = true
+# 생략하면 제한이 없습니다. 지정할 때는 1 이상입니다.
+# per_day = 1
+
+[editor.rules.stale_state]
+# 이 규칙의 메모 등록을 허용합니다.
+enabled = true
+# 하루 메모 수 상한입니다.
+per_day = 20
+
+[editor.rules.contradiction]
+# 이 규칙의 메모 등록을 허용합니다.
+enabled = true
+# 하루 메모 수 상한입니다.
+per_day = 5
+
+[report]
+dir = "1 PARA/프로젝트/위키 보고판"
+state_file = "~/.local/state/wiki-editor/report.json"
+unclassified_alert = 10
+done_hide_days = 14
+log_hours = 24
+
+[report.unclassified]
+name = "미분류"
+code = "ETC"
+
+[[report.projects]]
+name = "예시 프로젝트"
+code = "EX"
+description = "이 프로젝트가 하는 일 한 줄"
+start = "2026-01-01"
+docs = ["wiki/예시 문서.md"]
+not_doing = []
+undecided = []
+
+[[report.projects.outside]]
+what = "코드"
+where = "예시 저장소"
+state = "버전 관리 중"
+reopen = "동작을 바꿀 때"

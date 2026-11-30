@@ -1,0 +1,240 @@
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const NO_PROJECT: (&str, &str) = ("no_project", "프로젝트 없음");
+pub const RULES: [(&str, &str); 10] = [
+    ("external_edit", "외부 수정 보류"),
+    NO_PROJECT,
+    ("duplicate_hold", "중복 보류"),
+    ("broken_link", "끊긴 링크"),
+    ("unindexed", "색인 누락"),
+    ("large_document", "큰 문서"),
+    ("duplicate_title", "같은 제목"),
+    ("missing_footer", "꼬리줄 없음"),
+    ("external_pile", "외부 메모 문서"),
+    ("cleanup_proposal", "정리 제안"),
+];
+
+#[derive(Serialize, Ord, PartialOrd, PartialEq, Eq)]
+pub struct Finding {
+    pub rule: &'static str,
+    pub path: String,
+    pub paragraph: Option<String>,
+    pub evidence: String,
+}
+
+pub fn duplicate_targets(reason: &str) -> Vec<(&str, &str)> {
+    static TARGET: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"^(p-[a-zA-Z0-9-]+) \((wiki/[^\r\n]+?|\[민감정보가 있는 경로 생략\])\)",
+            r"(?:$|, p-[a-zA-Z0-9-]+ \((?:wiki/|\[민감정보가 있는 경로 생략\]))",
+        ))
+        .unwrap()
+    });
+    let Some(mut list) = reason.trim_end().strip_prefix("중복 · ") else {
+        return vec![];
+    };
+    let mut targets = Vec::new();
+    while let Some(entry) = TARGET.captures(list) {
+        let path = entry.get(2).unwrap();
+        targets.push((entry.get(1).unwrap().as_str(), path.as_str()));
+        let tail = &list[path.end() + 1..];
+        if tail.is_empty() {
+            return targets;
+        }
+        list = &tail[2..];
+    }
+    vec![]
+}
+
+pub fn findings(c: &Config) -> Result<Vec<Finding>> {
+    findings_from(c, &search::synchronize(c)?)
+}
+
+pub fn held_finding(c: &Config, reason: &str) -> Option<(&'static str, String)> {
+    let reason = reason.trim_end();
+    if let Some(detail) = reason.strip_prefix("외부 수정 · ") {
+        return Some(("external_edit", format!("외부 수정 보류 · {detail}")));
+    }
+    if reason.ends_with("정리 제안") {
+        return Some(("cleanup_proposal", "정리 제안 보류".into()));
+    }
+    let targets = duplicate_targets(reason);
+    if targets.is_empty()
+        || sensitive(reason).is_some()
+        || targets.iter().any(|(_, p)| c.denies_body(p))
+    {
+        return None;
+    }
+    Some((
+        "duplicate_hold",
+        reason.replacen("중복 · ", "중복 보류 · ", 1),
+    ))
+}
+
+pub fn findings_from(c: &Config, db: &rusqlite::Connection) -> Result<Vec<Finding>> {
+    let links = search::document_links(c, db)?;
+    let mut result = Vec::new();
+    let mut add = |rule, path: &str, id: Option<&str>, evidence: String| {
+        result.push(Finding {
+            rule,
+            path: catalog::display_path(path),
+            paragraph: id.map(str::to_owned),
+            evidence,
+        })
+    };
+    let mut graph = BTreeMap::<String, Vec<String>>::new();
+    for (name, targets) in &links {
+        for link in targets
+            .iter()
+            .filter(|s| !s.contains(':') && !s.starts_with('#'))
+        {
+            if let Some(target) = catalog::resolved(c, &c.wiki.join(name), link) {
+                if let Ok(path) = catalog::relative(&c.wiki, &target)
+                    && links.contains_key(&path)
+                {
+                    graph.entry(name.clone()).or_default().push(path);
+                }
+            } else if name.starts_with("wiki/") && !c.denies_body(name) {
+                add("broken_link", name, None, "링크 대상 경로 없음".into());
+            }
+        }
+    }
+    let mut reachable = BTreeSet::new();
+    let mut queue = vec!["index.md".to_owned()];
+    while let Some(path) = queue.pop() {
+        if reachable.insert(path.clone()) {
+            queue.extend(graph.remove(&path).unwrap_or_default());
+        }
+    }
+    for path in links
+        .keys()
+        .filter(|p| p.starts_with("wiki/") && !reachable.contains(*p))
+    {
+        add("unindexed", path, None, "index.md에서 닿지 않음".into());
+    }
+    let mut titles = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut lengths = BTreeMap::<String, u64>::new();
+    let mut stmt=db.prepare("SELECT title, record FROM files JOIN paragraphs ON files.id=paragraphs.file WHERE paragraphs.id != ''")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let p: paragraph::Paragraph = serde_json::from_str(&row.get::<_, String>(1)?)?;
+        if p.status != "current" {
+            continue;
+        }
+        *lengths.entry(p.path.clone()).or_default() += p.body.chars().count() as u64;
+        if c.denies_body(&p.path) {
+            continue;
+        }
+        if let Some(report) = &c.report
+            && report::project_of(report, &p.path, p.project.as_deref()).is_none()
+        {
+            add(
+                NO_PROJECT.0,
+                &p.path,
+                Some(&p.id),
+                "프로젝트 표에 없는 문서".into(),
+            );
+        }
+        titles
+            .entry(
+                row.get::<_, String>(0)?
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .to_lowercase(),
+            )
+            .or_default()
+            .insert(p.path.clone());
+        if p.path == c.external_topic {
+            add(
+                "external_pile",
+                &p.path,
+                Some(&p.id),
+                format!(
+                    "외부 메모 문서에 있음, 날짜 {}",
+                    p.date.as_deref().unwrap_or("없음")
+                ),
+            );
+        }
+        if !librarian::reference_block(&p.body) && (p.date.is_none() || p.sources.is_empty()) {
+            let evidence = match (p.date.is_none(), p.sources.is_empty()) {
+                (true, true) => "둘 다 없음",
+                (true, false) => "날짜 없음",
+                _ => "원자료 없음",
+            };
+            add("missing_footer", &p.path, Some(&p.id), evidence.into());
+        }
+    }
+    for (path, n) in lengths {
+        if n > c.max_topic_chars {
+            add(
+                "large_document",
+                &path,
+                None,
+                format!("현재 문단 {n}자, 한도 {}자", c.max_topic_chars),
+            );
+        }
+    }
+    for paths in titles.values().filter(|p| p.len() > 1) {
+        for p in paths {
+            add(
+                "duplicate_title",
+                p,
+                None,
+                format!(
+                    "같은 제목: {}",
+                    paths
+                        .iter()
+                        .filter(|other| *other != p)
+                        .map(|s| catalog::display_path(s))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            );
+        }
+    }
+    let held = c.wiki.join("inbox/보류");
+    catalog::plain_path(&c.wiki, &held)?;
+    if held.is_dir() {
+        for entry in fs::read_dir(&held)? {
+            let entry = entry?;
+            let path = entry.path();
+            if !entry.file_type()?.is_file() || path.extension().is_none_or(|e| e != "md") {
+                continue;
+            }
+            let reason = path.with_added_extension("reason");
+            if reason.try_exists()? {
+                storage::plain(&reason)?;
+                let reason_text = fs::read_to_string(&reason)?;
+                let rel = catalog::relative(&c.wiki, &path)?;
+                if c.denies_body(&rel) || c.denies_body(&catalog::relative(&c.wiki, &reason)?) {
+                    continue;
+                }
+                if let Some((rule, reason)) = held_finding(c, &reason_text) {
+                    add(
+                        rule,
+                        &rel,
+                        None,
+                        format!(
+                            "{reason}, 보류 시각 {}",
+                            catalog::held_at(&path)?.to_rfc3339()
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    if result.iter().any(|f| f.rule == "external_edit") {
+        let state = editor::read(&c.editor.state_file)?;
+        result.retain(|f| {
+            f.rule != "external_edit"
+                || !state
+                    .held
+                    .get(&f.path)
+                    .is_some_and(|v| matches!(v["result"].as_str(), Some("반영" | "버림")))
+        });
+    }
+    result.sort();
+    Ok(result)
+}

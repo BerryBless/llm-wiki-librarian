@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a wiki librarian release every five minutes
+
+[Timer]
+OnStartupSec=5min
+OnUnitInactiveSec=5min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
