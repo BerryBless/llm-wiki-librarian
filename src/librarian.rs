@@ -1248,8 +1248,9 @@ pub fn run(c: &Config, dry: bool) -> Result<Value> {
 
 const HELD_DAYS: u64 = 7;
 
-fn purge_held(c: &Config) -> Result<Vec<String>> {
+fn purge_held(c: &Config) -> Result<(Vec<String>, Vec<Value>)> {
     let mut purged = Vec::new();
+    let mut failed = Vec::new();
     for folder in ["inbox/보류".to_owned(), format!("inbox/보류/{PRIVATE_DIR}")] {
         let dir = c.wiki.join(&folder);
         catalog::plain_path(&c.wiki, &dir)?;
@@ -1279,18 +1280,41 @@ fn purge_held(c: &Config) -> Result<Vec<String>> {
             {
                 continue;
             }
-            let group = attachments::group(&memo);
-            if group.try_exists()? {
-                storage::plain(&group)?;
-                fs::remove_dir_all(&group)?;
+            let file = format!("{folder}/{name}");
+            match purge_one(c, &file, &memo, &reason_path) {
+                Ok(()) => purged.push(file),
+                Err(e) => failed.push(json!({"file": file, "reason": format!("{e:#}"), "fix": "reason의 원인을 고치면 다음 회차에 다시 지웁니다"})),
             }
-            fs::remove_file(&memo)?;
-            fs::remove_file(&reason_path)?;
-            purged.push(format!("{folder}/{name}"));
         }
     }
     purged.sort();
-    Ok(purged)
+    Ok((purged, failed))
+}
+
+fn purge_one(c: &Config, file: &str, memo: &Path, reason_path: &Path) -> Result<()> {
+    let reason = fs::read_to_string(reason_path)?;
+    let group = attachments::group(memo);
+    let has_group = group.try_exists()?;
+    if has_group {
+        storage::plain(group.parent().unwrap())?;
+        storage::plain(&group)?;
+    }
+    fs::remove_file(memo)?;
+    fs::remove_file(reason_path)?;
+    if has_group {
+        fs::remove_dir_all(&group)?;
+    }
+    fs::create_dir_all(&c.state)?;
+    let mut log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(c.state.join("purged.jsonl"))?;
+    writeln!(
+        log,
+        "{}",
+        json!({"time": chrono::Local::now().to_rfc3339(), "file": file, "reason": reason.trim()})
+    )?;
+    Ok(())
 }
 
 fn queue_file(c: &Config) -> Result<fs::File> {
@@ -1611,7 +1635,7 @@ pub fn round(
         r.applied.push(raw);
     }
     finish_requeue(c)?;
-    r.purged = purge_held(c)?;
+    (r.purged, r.purge_failed) = purge_held(c)?;
     let mut batch = Vec::new();
     if let Some(applied) = storage::interrupted_round(c)? {
         r.applied = applied;

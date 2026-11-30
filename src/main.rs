@@ -335,6 +335,8 @@ struct Round {
     remaining: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     purged: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    purge_failed: Vec<Value>,
 }
 
 struct Config {

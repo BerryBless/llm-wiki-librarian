@@ -670,7 +670,15 @@ fn ask_in(
     let mut weak = Vec::new();
     let mut strong_count = 0;
     let hidden_sources = match strict {
-        Some(s) => search::sources_of(&db, s.disabled)?,
+        Some(s) => {
+            let mut targets = s.disabled.clone();
+            let paths = db
+                .prepare("SELECT path FROM files")?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            targets.extend(paths.into_iter().filter(|p| c.denies_body(p)));
+            search::sources_of(&db, &targets)?
+        }
         None => BTreeSet::new(),
     };
     for f in docs.0 {
@@ -700,10 +708,10 @@ fn ask_in(
             .optional()?
             .flatten();
         let p = &m.paragraph;
-        let location = p.path.strip_prefix("wiki/").unwrap_or(&p.path);
+        let location = Path::new(p.path.strip_prefix("wiki/").unwrap_or(&p.path)).with_extension("");
         let words = search::terms(&format!(
             "{} {} {} {}",
-            location.strip_suffix(".md").unwrap_or(location),
+            location.to_string_lossy(),
             title.unwrap_or_default(),
             p.heading,
             p.body
