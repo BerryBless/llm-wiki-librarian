@@ -28,11 +28,13 @@ pub enum Action {
         bind: String,
         #[arg(
             long = "allowed-host",
+            value_parser = allowed_host,
             help = "루프백 밖에서 받을 Host 이름(사내 주소). 여러 번 적을 수 있습니다"
         )]
         allowed_hosts: Vec<String>,
         #[arg(
             long = "allowed-origin",
+            value_parser = allowed_origin,
             help = "받을 브라우저 Origin(예: https://wiki.example:443). 없으면 Origin이 있는 요청을 모두 거부합니다"
         )]
         allowed_origins: Vec<String>,
@@ -54,6 +56,29 @@ pub enum Action {
         #[command(subcommand)]
         action: TokenAction,
     },
+}
+
+fn allowed_host(value: &str) -> Result<String, String> {
+    match value.parse::<axum::http::uri::Authority>() {
+        Ok(authority) if !authority.as_str().contains('@') => Ok(value.to_owned()),
+        _ => Err("주소나 주소:포트만 적으십시오(예: wiki.example 또는 wiki.example:8765)".into()),
+    }
+}
+
+fn allowed_origin(value: &str) -> Result<String, String> {
+    let uri = value.parse::<axum::http::Uri>().ok();
+    match uri.as_ref().map(|u| (u.scheme_str(), u.authority())) {
+        Some((Some(scheme @ ("http" | "https")), Some(authority)))
+            if authority.port().is_some()
+                && !authority.as_str().contains('@')
+                && value == format!("{scheme}://{authority}") =>
+        {
+            Ok(value.to_owned())
+        }
+        _ => {
+            Err("scheme://주소:포트 꼴로 포트까지 적으십시오(예: https://wiki.example:443)".into())
+        }
+    }
 }
 
 #[derive(clap::Subcommand)]

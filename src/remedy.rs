@@ -319,6 +319,10 @@ pub fn argument_error(error: &clap::Error, command: Option<&str>) -> anyhow::Err
                 _ => format!("누락된 인자를 지정하십시오: {arg}"),
             },
         ),
+        E::ValueValidation if let Some(reason) = std::error::Error::source(error) => (
+            format!("{arg}에 유효한 값이 필요합니다"),
+            reason.to_string(),
+        ),
         E::InvalidValue | E::ValueValidation => {
             let values = context(C::ValidValue);
             let fix = if values.is_empty() {

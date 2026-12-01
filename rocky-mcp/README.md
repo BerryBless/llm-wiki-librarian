@@ -160,7 +160,7 @@ wiki rocky token list
 - HTTPS: `--tls-cert <인증서.pem> --tls-key <개인키.pem>`을 함께 적으면 서버가 인증서를 직접 읽어 `https://<주소>/mcp`로 받는다(2026-12-01). 인증서 파일에는 중간 인증서까지 넣는다. 개인 키는 암호 없이 둔다. 하나만 적거나 파일이 없거나 키가 짝이 맞지 않으면 띄우지 않고 오류를 낸다. 인증서를 바꾸면 서버를 다시 띄운다. 둘 다 없으면 지금처럼 http다.
 - Linux: x86_64 Ubuntu(WSL)에서 `cargo build --release`로 빌드한 바이너리가 Windows와 같은 질문 시험지 결과와 HTTPS 동작을 냈다(2026-12-01). 실행에는 glibc(`libc`, `libm`, `libgcc_s`)만 필요하다. 설정 파일은 `$XDG_CONFIG_HOME` 또는 `~/.config` 아래 `wiki-librarian/config.toml`이다.
 - 사내 주소로 받으려면 `--allowed-host <사내 주소>`를 적는다(여러 번 적을 수 있음). 루프백(`localhost`, `127.0.0.1`, `::1`)은 늘 받는다. 목록 밖 Host는 HTTP 403이다(DNS rebinding 막기, rmcp 기본 동작).
-- `Origin` 머리글이 있는 요청(브라우저)은 `--allowed-origin <scheme://주소:포트>`로 적은 것만 받고, 적지 않으면 모두 HTTP 403이다(2026-12-01). 에이전트(Claude Code, Codex)는 `Origin`을 보내지 않으므로 영향이 없다. 토큰이 없으면 이 검사보다 먼저 401이다.
+- `Origin` 머리글이 있는 요청(브라우저)은 `--allowed-origin <scheme://주소:포트>`로 적은 것만 받고, 적지 않으면 모두 HTTP 403이다(2026-12-01). 포트는 꼭 적는다. 포트 없는 값이나 꼴이 틀린 `--allowed-host`·`--allowed-origin` 값은 띄울 때 거부한다. 에이전트(Claude Code, Codex)는 `Origin`을 보내지 않으므로 영향이 없다. 토큰이 없으면 이 검사보다 먼저 401이다.
 - 된 것: `wiki_ask`(엄격 기준, `similar`, `coverage`, 동의어 표), 관리자 토큰과 관리자 도구 4개(`wiki_disable`, `wiki_enable`, `wiki_proposals`, `wiki_conflicts`), `wiki_memo`(근거 종류·올린 사람·첨부 1MB), `wiki_receipt`(본인 것만), 토큰 발급·끊기·목록, 토큰 없음·틀림·끊김 401, 사람별 사용 기록.
 - `private` 메모는 설정 `[limits] private_folder`가 있어야 받는다.
 - 안 된 것: 찾기 결과의 `evidence_kind`·`author`, 근거 위치 존재 확인, SVN→Jenkins 빌드·자동 배포.
