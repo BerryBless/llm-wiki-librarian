@@ -43,7 +43,7 @@ pub fn expand(q: &str, synonyms: &[BTreeSet<String>]) -> String {
     text
 }
 
-pub fn coverage(q: &str, synonyms: &[BTreeSet<String>], words: &BTreeSet<String>) -> Coverage {
+fn concepts(q: &str, synonyms: &[BTreeSet<String>]) -> Vec<BTreeSet<String>> {
     let mut concepts: Vec<BTreeSet<String>> = Vec::new();
     for word in question_words(q) {
         let alts = alternatives(&word, synonyms);
@@ -52,6 +52,43 @@ pub fn coverage(q: &str, synonyms: &[BTreeSet<String>], words: &BTreeSet<String>
             None => concepts.push(alts),
         }
     }
+    concepts
+}
+
+pub fn strong_match(q: &str, synonyms: &[BTreeSet<String>]) -> String {
+    let concepts = concepts(q, synonyms);
+    let groups: Vec<String> = concepts
+        .iter()
+        .filter(|c| !c.is_empty())
+        .take(12)
+        .map(|c| {
+            let words: Vec<String> = c.iter().map(|w| format!("\"{w}\"")).collect();
+            format!("({})", words.join(" OR "))
+        })
+        .collect();
+    if concepts.len() == 1 {
+        return groups.join("");
+    }
+    let mut pairs = Vec::new();
+    for (i, a) in groups.iter().enumerate() {
+        for b in &groups[i + 1..] {
+            pairs.push(format!("({a} AND {b})"));
+        }
+    }
+    pairs.join(" OR ")
+}
+
+pub fn any_term(q: &str) -> String {
+    terms(q)
+        .iter()
+        .take(64)
+        .map(|w| format!("\"{w}\""))
+        .collect::<Vec<_>>()
+        .join(" OR ")
+}
+
+pub fn coverage(q: &str, synonyms: &[BTreeSet<String>], words: &BTreeSet<String>) -> Coverage {
+    let concepts = concepts(q, synonyms);
     Coverage {
         hits: concepts.iter().filter(|c| !c.is_disjoint(words)).count(),
         of: concepts.len(),
@@ -533,16 +570,10 @@ pub struct Match {
 pub fn lookup(
     db: &Connection,
     c: &Config,
-    q: &str,
+    query: &str,
     history: bool,
     limit: usize,
 ) -> Result<Vec<Match>> {
-    let query = terms(q)
-        .iter()
-        .take(64)
-        .map(|w| format!("\"{w}\""))
-        .collect::<Vec<_>>()
-        .join(" OR ");
     if query.is_empty() {
         return Ok(vec![]);
     }

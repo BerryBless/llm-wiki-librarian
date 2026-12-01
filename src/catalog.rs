@@ -420,12 +420,22 @@ impl Documents {
     fn search(
         db: &rusqlite::Connection,
         c: &Config,
-        q: &str,
+        queries: &[String],
         history: bool,
         limit: usize,
     ) -> Result<Self> {
         let mut fragments = Vec::new();
-        for m in search::lookup(db, c, q, history, limit)? {
+        let mut taken = BTreeSet::new();
+        let matches = queries
+            .iter()
+            .map(|query| search::lookup(db, c, query, history, limit))
+            .collect::<Result<Vec<_>>>()?;
+        for m in matches.into_iter().flatten() {
+            if taken.len() >= limit
+                || !taken.insert((m.paragraph.path.clone(), m.paragraph.id.clone()))
+            {
+                continue;
+            }
             let name = &m.paragraph.path;
             let path = c.wiki.join(name);
             ensure!(name.starts_with("wiki/"), "주제 경로 오류");
@@ -449,7 +459,13 @@ impl Documents {
 }
 
 pub fn docs(c: &Config, q: &str) -> Result<Documents> {
-    Documents::search(&search::synchronize(c)?, c, q, false, 5)
+    Documents::search(
+        &search::synchronize(c)?,
+        c,
+        &[search::any_term(q)],
+        false,
+        5,
+    )
 }
 
 pub enum Request<'a> {
@@ -656,7 +672,14 @@ pub fn ask(
         Some(s) => (search::expand(q, s.synonyms), 50.max(limit * 2)),
         None => (q.to_owned(), limit.min(c.ask_chars)),
     };
-    let docs = Documents::search(&db, c, &query, history && !answer, pool)?;
+    let queries = match strict {
+        Some(s) => vec![
+            search::strong_match(q, s.synonyms),
+            search::any_term(&query),
+        ],
+        None => vec![search::any_term(&query)],
+    };
+    let docs = Documents::search(&db, c, &queries, history && !answer, pool)?;
     let excluded = search::excluded(&db, c.scope.as_deref())?;
     let mut items = Vec::new();
     let mut weak = Vec::new();
