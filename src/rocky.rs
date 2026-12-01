@@ -682,8 +682,12 @@ fn receipt_state(person: String, receipt: String) -> Result<Value> {
     let found = search::replacements(&c, std::slice::from_ref(&receipt))?
         .pop()
         .context("접수 번호 조회 결과가 없습니다")?;
-    if memo_host(&c, &name)?.is_some_and(|host| host != person) {
-        return Err(not_own());
+    match memo_path(&c, &name)? {
+        Some(path) if header_host(&path)?.is_some_and(|host| host != person) => {
+            return Err(not_own());
+        }
+        None if !matches!(found.target, search::Target::Missing) => return Err(not_own()),
+        _ => {}
     }
     Ok(match found.target {
         search::Target::Waiting => json!({"receipt": receipt, "state": "accepted"}),
@@ -822,25 +826,21 @@ fn proposals() -> Result<Value> {
     Ok(json!({"held": items}))
 }
 
-fn memo_host(c: &Config, name: &str) -> Result<Option<String>> {
-    let mut found = None;
-    for dir in ["inbox".to_owned(), "inbox/보류".to_owned()] {
-        for dir in [dir.clone(), format!("{dir}/{PRIVATE_DIR}")] {
+fn memo_path(c: &Config, name: &str) -> Result<Option<PathBuf>> {
+    for dir in ["inbox/보류".to_owned(), "inbox".to_owned()] {
+        for dir in [format!("{dir}/{PRIVATE_DIR}"), dir.clone()] {
             let path = c.wiki.join(&dir).join(name);
             if path.is_file() {
-                found = Some(path);
+                return Ok(Some(path));
             }
         }
     }
-    let path = match found {
-        Some(path) => path,
-        None => match applied_source(c, name)? {
-            Some(source) => c.wiki.join(source),
-            None => return Ok(None),
-        },
-    };
-    storage::plain(&path)?;
-    let text = fs::read_to_string(&path)?;
+    Ok(applied_source(c, name)?.map(|source| c.wiki.join(source)))
+}
+
+fn header_host(path: &Path) -> Result<Option<String>> {
+    storage::plain(path)?;
+    let text = fs::read_to_string(path)?;
     let Some(fields) = catalog::HEADER
         .captures(&text)
         .and_then(|head| serde_yaml::from_str::<serde_yaml::Mapping>(&head[1]).ok())
@@ -858,22 +858,15 @@ fn applied_source(c: &Config, name: &str) -> Result<Option<String>> {
     if !raw.try_exists()? {
         return Ok(None);
     }
-    for entry in fs::read_dir(&raw)? {
-        let dir = entry?.path();
-        if !dir.is_dir() {
-            continue;
-        }
-        for candidate in [dir.join(name), dir.join(PRIVATE_DIR).join(name)] {
-            if candidate.is_file() {
-                return Ok(Some(catalog::relative(&c.wiki, &candidate)?));
-            }
-        }
-        if dir.file_name().is_some_and(|n| n == PRIVATE_DIR) {
-            for inner in fs::read_dir(&dir)? {
-                let candidate = inner?.path().join(name);
-                if candidate.is_file() {
-                    return Ok(Some(catalog::relative(&c.wiki, &candidate)?));
-                }
+    let mut todo = vec![raw];
+    while let Some(dir) = todo.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                todo.push(path);
+            } else if entry.file_name() == name && path.is_file() {
+                return Ok(Some(catalog::relative(&c.wiki, &path)?));
             }
         }
     }

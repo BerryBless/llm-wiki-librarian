@@ -49,6 +49,18 @@ pub fn pending(c: &Config) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+fn librarian_named(name: &str) -> bool {
+    let mut parts = name.splitn(3, '-');
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(day), Some(time), Some(rest))
+            if day.len() == 8
+                && time.len() == 15
+                && rest.len() > ".md".len()
+                && day.bytes().chain(time.bytes()).all(|b| b.is_ascii_digit())
+    )
+}
+
 fn move_unique(c: &Config, p: &Path, dir: &Path) -> Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let mut target = dir.join(p.file_name().unwrap());
@@ -1282,6 +1294,7 @@ fn expired_holds(c: &Config, days: u64) -> Result<(Vec<Expired>, Vec<Value>)> {
             };
             if reason_path.extension().is_none_or(|e| e != "reason")
                 || !catalog::held_name(name)
+                || !librarian_named(name)
                 || !memo.is_file()
             {
                 continue;
@@ -1357,7 +1370,7 @@ fn purge_one(c: &Config, hold: &Expired) -> Result<()> {
     }
     purge_log(
         c,
-        json!({"time": chrono::Local::now().to_rfc3339(), "file": hold.file, "reason": hold.reason.trim()}),
+        json!({"time": chrono::Local::now().to_rfc3339(), "file": hold.file, "reason": hold.reason.trim_end()}),
     )?;
     fs::remove_file(&hold.memo)?;
     fs::remove_file(&hold.reason_path)?;
