@@ -26,19 +26,20 @@
 Claude Code:
 
 ```
-claude mcp add --transport http wiki https://<사내 주소>/mcp --header "Authorization: Bearer ${WIKI_TOKEN}"
+claude mcp add --scope user --transport http wiki https://<서버 주소>:8765/mcp --header 'Authorization: Bearer ${WIKI_TOKEN}'
 ```
 
 Codex (`~/.codex/config.toml`):
 
 ```toml
 [mcp_servers.wiki]
-url = "https://<사내 주소>/mcp"
+url = "https://<서버 주소>:8765/mcp"
 bearer_token_env_var = "WIKI_TOKEN"
 ```
 
+- 머리글은 홑따옴표로 적는다. 그러면 설정 파일에는 `${WIKI_TOKEN}` 글자만 남고 토큰은 실행할 때 환경 변수에서 채워진다. 겹따옴표로 적으면 셸이 먼저 펼쳐 토큰이 `~/.claude.json`에 그대로 저장된다. `--scope user`가 없으면 그 폴더에서만 등록된다.
 - 사내 인증서를 PC가 믿지 않으면 Claude Code는 `NODE_EXTRA_CA_CERTS`에 사내 CA 파일을 준다.
-- Claude Code 연결은 씽크패드 로컬 http 주소로 시험했다(맞는 토큰 Connected, 틀린 토큰 401). Codex와 HTTPS 연결은 아직 시험하지 않았다.
+- Claude Code 연결은 씽크패드 로컬 http 주소로 시험했다(맞는 토큰 Connected, 틀린 토큰 401). 홑따옴표 머리글이 실행 때 `WIKI_TOKEN`으로 채워지는 것도 같은 방식으로 확인했다(2026-12-01). Codex와 HTTPS 연결은 아직 시험하지 않았다.
 - 사내망 밖에서는 연결되지 않고 오류로 끝난다. 로컬 사본으로 대신 답하지 않는다.
 
 ## 도구
@@ -98,7 +99,7 @@ bearer_token_env_var = "WIKI_TOKEN"
 - 한 번 호출의 요청 크기는 4MB(rmcp 기본값)까지다. 쓰면서 413이 잦으면 늘린다(2026-11-30 사용자 결정). base64로 1MB 첨부는 약 1.33MB가 되므로 1MB 첨부는 한 번에 2개까지 넣는다. 넘으면 HTTP 413이 난다.
 - 거부되면 MCP 도구 오류로 `what`과 `fix`를 돌려준다. 예: 근거 없음, 근거 종류 없음, 민감정보 패턴, 첨부 1MB 초과.
 - `fix`는 CLI 플래그가 아니라 도구 칸 이름(`replaces`, `private`, `topic`, `history: true`)으로 말한다. `what`에는 PC 명령과 같은 문장이 남아 `--private` 같은 플래그 이름이 나올 수 있다.
-- 접수는 바로 끝나고, 위키 반영은 다음 사서 회차(30분 간격)다.
+- 접수는 바로 끝나고, 위키 반영은 다음 사서 회차다. 상주 사서(`wiki serve`)가 돌면 몇 초 안에 반영한다.
 - 접수 뒤 사용 기록이나 임시 첨부 폴더 정리가 실패하면 `warnings`에 적고 접수 결과는 그대로 돌려준다. 다시 올리지 않는다.
 
 ### `wiki_receipt` — 올린 글의 처리 결과

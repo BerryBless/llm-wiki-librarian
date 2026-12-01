@@ -4,7 +4,7 @@
 
 이 브랜치에는 배포판이 없으므로 서버에서 소스를 빌드합니다.
 
-이미 깔린 `wiki`가 있으면 지우거나 덮어쓰지 않습니다. 2단계에서 멈추고 사용자에게 알립니다.
+이미 깔린 `wiki`나 `wiki-rocky` 서비스가 있으면 지우거나 덮어쓰지 않습니다. 2단계에서 멈추고 사용자에게 알립니다.
 
 ## 0. 사용자에게 받을 것
 
@@ -17,12 +17,12 @@
 | 기존 위키를 옮겨 올지, 빈 위키로 시작할지 | 옮긴다면 위키 폴더 사본과 `wiki export` 묶음 위치 | 3 |
 | sudo를 쓸 수 있는지 | 방화벽 열기와 자동 시작 등록에 필요 | 6 |
 
-인증서는 사내 인증 기관이 발급한 것을 씁니다. 인증서 파일에는 중간 인증서까지 넣고, 개인 키는 암호 없이 둡니다. 에이전트는 개인 키 내용을 열거나 대화와 파일에 옮기지 않습니다.
+인증서는 사내 인증 기관이 발급한 것을 씁니다. 인증서 파일에는 중간 인증서까지 넣고, 개인 키는 암호 없이 둡니다. 두 파일은 1~3단계를 실행할 계정이 읽을 수 있어야 합니다. root만 읽을 수 있으면 5단계에서 `Permission denied`로 멈춥니다. 에이전트는 개인 키 내용을 열거나 대화와 파일에 옮기지 않습니다.
 
 ## 1. 빌드 도구
 
 ```sh
-command -v git cc
+command -v git && command -v cc || { echo 'git이나 cc가 없습니다'; exit 1; }
 command -v cargo || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
 . "$HOME/.cargo/env"
 ```
@@ -32,7 +32,7 @@ command -v cargo || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile mini
 ## 2. 받아서 빌드하고 놓기
 
 ```sh
-[ -e ~/.local/bin/wiki ] && { echo '이미 설치된 wiki가 있습니다'; exit 1; }
+for f in ~/.local/bin/wiki /usr/local/bin/wiki /etc/systemd/system/wiki-rocky.service; do [ -e "$f" ] && { echo "이미 설치된 파일이 있습니다: $f"; exit 1; }; done
 git clone --branch rocky-mcp --depth 1 https://github.com/BerryBless/llm-wiki-librarian ~/src/llm-wiki-librarian
 cd ~/src/llm-wiki-librarian && cargo build --release --locked
 install -D -m 755 target/release/wiki ~/.local/bin/wiki
@@ -48,10 +48,10 @@ install -D -m 755 target/release/wiki ~/.local/bin/wiki
 ```sh
 wiki init --wiki-dir ~/LLM-Wiki --state-dir ~/.local/state/wiki-librarian
 mkdir -p ~/LLM-Wiki/wiki/비공개
-printf '\n[limits]\nprivate_folder = "wiki/비공개"\n' >> ~/.config/wiki-librarian/config.toml
+printf '\n[limits]\nprivate_folder = "wiki/비공개"\nheld_days = 7\n' >> ~/.config/wiki-librarian/config.toml
 ```
 
-`private_folder`가 있어야 동료가 `private` 메모를 올릴 수 있습니다. `config.toml`에 이미 `[limits]`가 있으면 새로 더하지 말고 그 절에 `private_folder` 한 줄만 넣습니다.
+`private_folder`가 있어야 동료가 `private` 메모를 올릴 수 있습니다. `held_days = 7`은 7일 지난 보류 메모를 사서 회차 때 지웁니다(Rocky 결정). 옮겨 온 위키에 이미 오래된 보류가 있으면 첫 회차에 한꺼번에 지워지므로, 그때는 `wiki run --dry-run`의 `purge` 목록을 사용자에게 먼저 보여 줍니다. `config.toml`에 이미 `[limits]`가 있으면 새로 더하지 말고 그 절에 두 줄만 넣습니다.
 
 기존 위키를 옮겨 오면 `wiki init` 전에 위키 폴더 사본을 그 자리에 두고, `wiki init` 직후 `wiki import --from <묶음>`을 실행합니다. 옮기기 전 기기의 정리 사서는 먼저 멈추고, 이 서버에서 `wiki claim`으로 담당을 넘겨받습니다. 자세한 순서는 [README의 설치와 이사](../README.md#설치와-이사)에 있습니다.
 
@@ -69,14 +69,14 @@ wiki rocky serve --bind 0.0.0.0:8765 --tls-cert <인증서> --tls-key <개인 �
 다른 터미널에서 확인합니다.
 
 ```sh
-curl -s -o /dev/null -w '%{http_code}\n' -X POST https://<서버 주소>:8765/mcp
+curl -sS -o /dev/null -w '%{http_code}\n' -X POST https://<서버 주소>:8765/mcp
 ```
 
-`401`이 나오면 HTTPS와 토큰 검사가 살아 있는 것입니다. 인증서 오류가 나면 서버가 아니라 이 기기가 사내 인증 기관을 믿지 않는 것이므로 `--cacert <사내 인증 기관 PEM>`을 붙여 다시 확인합니다. 확인을 마치면 띄운 서버를 Ctrl+C로 멈춥니다.
+`401`이 나오면 HTTPS와 토큰 검사가 살아 있는 것입니다. `000`과 함께 인증서 오류가 나면 서버가 아니라 이 기기가 사내 인증 기관을 믿지 않는 것이므로 `--cacert <사내 인증 기관 PEM>`을 붙여 다시 확인합니다. 확인을 마치면 띄운 서버를 Ctrl+C로 멈춥니다.
 
 ## 6. 방화벽과 자동 시작 (sudo)
 
-sudo가 없으면 이 단계 전체를 관리자에게 넘기고, 아래 명령을 사용자에게 알려 줍니다.
+sudo가 없으면 이 단계 전체를 관리자에게 넘기고, 아래 명령을 사용자에게 알려 줍니다. 관리자 계정에서는 `~`가 관리자 홈이므로 `~/.local/bin/wiki`를 `/home/<사용자>/.local/bin/wiki`로 바꿔 적어 줍니다.
 
 ```sh
 sudo firewall-cmd --permanent --add-port=8765/tcp && sudo firewall-cmd --reload
@@ -88,7 +88,7 @@ sudo firewall-cmd --permanent --add-port=8765/tcp && sudo firewall-cmd --reload
 sudo install -m 755 ~/.local/bin/wiki /usr/local/bin/wiki
 ```
 
-`/etc/systemd/system/wiki-rocky.service`에 아래 내용을 적습니다. `<사용자>`는 1~3단계를 실행한 계정입니다. `KillSignal=SIGINT`는 서버가 Ctrl+C와 같은 방식으로 멈추게 합니다.
+`sudo tee /etc/systemd/system/wiki-rocky.service`로 아래 내용을 적습니다. `<사용자>`는 1~3단계를 실행한 계정입니다. `KillSignal=SIGINT`는 서버가 Ctrl+C와 같은 방식으로 멈추게 합니다.
 
 ```ini
 [Unit]
@@ -112,18 +112,20 @@ sudo systemctl enable --now wiki-rocky
 systemctl status wiki-rocky --no-pager
 ```
 
-인증서와 개인 키는 `<사용자>`가 읽을 수 있어야 합니다. 모델을 연결했다면 정리 사서도 같은 꼴로 `wiki-librarian.service`(`ExecStart=… wiki serve`)를 등록합니다. 그 사서는 한 위키에 하나만 돌립니다.
+인증서와 개인 키는 `<사용자>`가 읽을 수 있어야 합니다. 모델을 연결했다면 정리 사서도 같은 꼴로 `wiki-librarian.service`(`ExecStart=/usr/local/bin/wiki serve`)를 등록합니다. 그 사서는 한 위키에 하나만 돌립니다. 모델이 없으면 올라온 메모는 대기함에 쌓입니다. 이때 `private` 메모는 모델 없이 반영되므로 `<사용자>`로 `wiki run`을 돌리면 들어가고, 공개 메모는 모델을 연결할 때까지 기다립니다.
 
 ## 7. 토큰 나눠 주기
 
 토큰은 사람마다 하나이고 발급할 때 한 번만 보입니다. 에이전트는 토큰을 대신 발급하거나 대화·파일에 옮기지 않습니다. 사용자가 서버 터미널에서 직접 실행하도록 명령만 알려 줍니다.
 
 ```sh
-wiki rocky token issue --person <이름>
-wiki rocky token issue --person <관리자 이름> --admin
+sudo -u <사용자> -i wiki rocky token issue --person <이름>
+sudo -u <사용자> -i wiki rocky token issue --person <관리자 이름> --admin
 ```
 
-받은 사람은 [README의 연결](README.md#연결-에이전트-쪽)대로 Claude Code나 Codex에 `https://<서버 주소>:8765/mcp`와 토큰을 등록합니다. 사내 인증 기관을 믿지 않는 PC에서는 `NODE_EXTRA_CA_CERTS=<사내 인증 기관 PEM>`이 필요합니다.
+토큰 명령은 반드시 1~3단계 계정(`<사용자>`)으로 실행합니다. 다른 계정에서 실행하면 그 계정의 설정을 보므로, 발급이 성공한 것처럼 보여도 서버에서는 401이 나옵니다. 목록과 끊기도 `sudo -u <사용자> -i wiki rocky token list`, `… revoke --person <이름>`으로 합니다.
+
+받은 사람은 [README의 연결](README.md#연결-에이전트-쪽)대로 Claude Code나 Codex에 `https://<서버 주소>:8765/mcp`를 등록하고, 토큰은 환경 변수 `WIKI_TOKEN`에 둡니다. 사내 인증 기관을 믿지 않는 PC에서는 `NODE_EXTRA_CA_CERTS=<사내 인증 기관 PEM>`이 필요합니다.
 
 ## 8. 확인
 
