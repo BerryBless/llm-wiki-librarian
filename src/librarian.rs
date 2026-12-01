@@ -387,11 +387,14 @@ impl PendingEdit {
             );
             append_entry(&before_log, before_log.len(), &record)
         };
-        for (path, before, next) in [
-            (target, before_topic, next_topic),
-            (index, before_index, next_index),
-            (log, before_log, next_log),
-        ] {
+        let secret =
+            c.private_path(Path::new(&self.raw)) || c.private_path(Path::new(&self.target));
+        let mut documents = vec![(target, before_topic, next_topic)];
+        if !secret {
+            documents.push((index, before_index, next_index));
+            documents.push((log, before_log, next_log));
+        }
+        for (path, before, next) in documents {
             if before != next {
                 changed.push((path, next));
             }
