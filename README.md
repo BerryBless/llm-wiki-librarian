@@ -248,20 +248,6 @@ WSL 터미널 안에서는 저장소 폴더에서 `cargo xtask build-linux`를 �
 
 이 명령은 `musl`, `musl-dev`, `musl-tools`를 매번 `/tmp/wiki-musl-*`에 받아 압축을 풀고, GCC가 그 안의 헤더와 라이브러리를 사용하도록 지정합니다. 시스템 패키지 설치나 sudo 권한은 필요 없습니다. 빌드가 끝나면 `target/x86_64-unknown-linux-musl/release/`에 `wiki`와 `wiki-update`를 복사하고 임시 폴더를 정리합니다.
 
-### 젠킨스 배포
-
-배포판은 젠킨스가 만듭니다. 저장소 맨 위의 `Jenkinsfile`은 리눅스 정적 빌드, 윈도우 교차 빌드, 가짜 모델 자격 시험을 차례로 돌리고, main 브랜치에서 모두 통과하면 실행 파일 네 개와 `SHA256SUMS`를 GitHub 배포판으로 올립니다. 실제 모델 자격 시험은 넣지 않았습니다.
-
-젠킨스에는 이 GitHub 저장소를 원본으로 하는 Multibranch Pipeline 작업을 만듭니다. 배포 단계는 `BRANCH_NAME`이 `main`일 때만 올리므로 일반 Pipeline 작업으로는 배포되지 않습니다. 저장소는 5분마다 확인합니다.
-
-| 준비물 | 내용 |
-|---|---|
-| 자격 증명 `github-librarian-token` | 사용자 이름과 비밀번호 형식. 비밀번호 칸에 이 저장소의 배포판을 만들 수 있는 GitHub 토큰 |
-| 에이전트 도구 | `git`, `gh`, Rust와 Cargo, rustup 대상 `x86_64-unknown-linux-musl`·`x86_64-pc-windows-gnu`, `musl-gcc`, `x86_64-w64-mingw32-gcc` |
-| 알림 수신함 | 에이전트의 `/notify` 폴더. 빌드마다 결과를 노트로 남기며, 없으면 빌드가 실패로 끝납니다 |
-
-Ubuntu 에이전트에서는 `apt-get install musl-tools gcc-mingw-w64-x86-64`와 `rustup target add x86_64-unknown-linux-musl x86_64-pc-windows-gnu`로 도구를 갖춥니다.
-
 ```
 wiki init --wiki-dir /path/to/LLM-Wiki --state-dir /path/to/state
 wiki init ... --dry-run
@@ -289,6 +275,20 @@ wiki import --from wiki-state.tar --dry-run
 `state_dir`에는 회차별 사본, 검색 색인, 실행 기록, 격리 폴더, 잠금 파일이 들어갑니다. 이 폴더는 동기화되지 않습니다.
 
 `사서 현황.md`의 끊긴 링크 점검은 볼트 안에 실제로 있는 파일로 가는 링크를 정상으로 봅니다. 끊긴 링크는 문서당 한 줄로, 대상과 함께 적습니다.
+
+### 젠킨스 배포
+
+배포판은 젠킨스가 만듭니다. 저장소 맨 위의 `Jenkinsfile`은 리눅스 정적 빌드, 윈도우 교차 빌드, 가짜 모델 자격 시험을 차례로 돌리고, main 브랜치에서 모두 통과하면 실행 파일 네 개와 `SHA256SUMS`를 GitHub 배포판으로 올립니다. 실제 모델 자격 시험은 넣지 않았습니다.
+
+젠킨스에는 이 GitHub 저장소를 원본으로 하는 Multibranch Pipeline 작업을 만듭니다. 배포 단계는 `BRANCH_NAME`이 `main`일 때만 올리므로 일반 Pipeline 작업으로는 배포되지 않습니다. 저장소는 5분마다 확인합니다.
+
+| 준비물 | 내용 |
+|---|---|
+| 자격 증명 `github-librarian-token` | 사용자 이름과 비밀번호 형식. 비밀번호 칸에 이 저장소의 배포판을 만들 수 있는 GitHub 토큰 |
+| 에이전트 도구 | `git`, `gh`, GCC와 binutils, Rust와 Cargo, rustup 대상 `x86_64-unknown-linux-musl`·`x86_64-pc-windows-gnu`, `musl-gcc`, `x86_64-w64-mingw32-gcc` |
+| 알림 수신함 | 에이전트의 `/notify` 폴더. 빌드마다 결과를 노트로 남깁니다. 없으면 배포판을 올린 뒤라도 빌드가 실패로 표시됩니다 |
+
+Ubuntu 에이전트에서는 `apt-get install musl-tools gcc-mingw-w64-x86-64`와 `rustup target add x86_64-unknown-linux-musl x86_64-pc-windows-gnu`로 도구를 갖춥니다.
 
 ## 상주 실행
 

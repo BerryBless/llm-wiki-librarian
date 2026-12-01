@@ -4,7 +4,7 @@
 
 배포판은 젠킨스가 main에 들어온 커밋을 빌드하고 시험해 GitHub에 올립니다.
 
-이미 깔린 `wiki`나 `wiki-rocky` 서비스가 있으면 지우거나 덮어쓰지 않습니다. 2단계에서 멈추고 사용자에게 알립니다.
+이미 깔린 `wiki`나 `wiki-rocky` 서비스가 있으면 지우거나 덮어쓰지 않습니다. 1단계에서 멈추고 사용자에게 알립니다.
 
 ## 0. 사용자에게 받을 것
 
@@ -21,10 +21,10 @@
 
 ## 1. 배포 파일 받기와 대조
 
-먼저 기존 설치를 확인하고, 최신 배포판의 리눅스 실행 파일을 빈 임시 폴더에 받아 SHA256을 대조합니다. 값이 다르면 설치하지 않고 멈춥니다.
+먼저 기존 설치를 확인하고, 최신 배포판의 리눅스 실행 파일을 빈 임시 폴더에 받아 SHA256을 대조합니다. 값이 다르면 설치하지 않고 멈춥니다. 1단계, 부록, 2단계는 `$tmp`를 함께 쓰므로 한 셸에서 이어 실행합니다.
 
 ```sh
-for f in ~/.local/bin/wiki /usr/local/bin/wiki /etc/systemd/system/wiki-rocky.service; do [ -e "$f" ] && { echo "이미 설치된 파일이 있습니다: $f"; exit 1; }; done
+for f in ~/.local/bin/wiki /usr/local/bin/wiki /etc/systemd/system/wiki-rocky.service; do if [ -e "$f" ]; then echo "이미 설치된 파일이 있습니다: $f"; exit 1; fi; done
 base=https://github.com/BerryBless/llm-wiki-librarian/releases/latest/download
 tmp=$(mktemp -d)
 curl -fsSL -o "$tmp/wiki-linux-x86_64" "$base/wiki-linux-x86_64"
@@ -159,9 +159,9 @@ rm -r "$tmp"
 command -v git && command -v cc || { echo 'git이나 cc가 없습니다'; exit 1; }
 command -v cargo || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
 . "$HOME/.cargo/env"
-git clone --depth 1 https://github.com/BerryBless/llm-wiki-librarian ~/src/llm-wiki-librarian
-cd ~/src/llm-wiki-librarian && cargo build --release --locked
-cp target/release/wiki "$tmp/wiki-linux-x86_64"
+git clone --depth 1 https://github.com/BerryBless/llm-wiki-librarian "$tmp/src"
+(cd "$tmp/src" && cargo build --release --locked)
+cp "$tmp/src/target/release/wiki" "$tmp/wiki-linux-x86_64"
 ```
 
 `git`이나 `cc`가 없으면 멈추고, 관리자에게 `sudo dnf install -y git gcc`를 부탁하라고 사용자에게 알립니다. Rust는 사용자 홈(`~/.cargo`)에만 설치되며 sudo가 필요 없습니다. 이 빌드는 서버의 glibc에 묶입니다. 그다음 2단계로 갑니다.
