@@ -164,7 +164,9 @@ wiki rocky token list
 - `Origin` 머리글이 있는 요청(브라우저)은 `--allowed-origin <scheme://주소:포트>`로 적은 것만 받고, 적지 않으면 모두 HTTP 403이다(2026-12-01). 포트는 꼭 적는다. 포트 없는 값이나 꼴이 틀린 `--allowed-host`·`--allowed-origin` 값은 띄울 때 거부한다. 에이전트(Claude Code, Codex)는 `Origin`을 보내지 않으므로 영향이 없다. 토큰이 없으면 이 검사보다 먼저 401이다.
 - 된 것: `wiki_ask`(엄격 기준, `similar`, `coverage`, 동의어 표), 관리자 토큰과 관리자 도구 4개(`wiki_disable`, `wiki_enable`, `wiki_proposals`, `wiki_conflicts`), `wiki_memo`(근거 종류·올린 사람·첨부 1MB), `wiki_receipt`(본인 것만), 토큰 발급·끊기·목록, 토큰 없음·틀림·끊김 401, 사람별 사용 기록.
 - `private` 메모는 설정 `[limits] private_folder`가 있어야 받는다.
-- 안 된 것: 찾기 결과의 `evidence_kind`·`author`, 근거 위치 존재 확인, SVN→Jenkins 빌드·자동 배포.
+- 서버 사서: 설치 절차 4·6단계가 서비스 계정 홈의 Claude Code를 `claude -p` 명령 모델로 연결하고 `wiki-librarian.service`(`wiki serve`)를 입구와 함께 띄운다(2026-12-01). 로그인은 사용자가 한다. WSL에서 가짜 `claude`로 공개 메모가 6초 안에 반영되는 것과 서비스가 계정 HOME으로 `claude`를 부르는 것을 확인했다. 실제 로그인·실제 판정 품질·Rocky SELinux는 확인하지 않았다.
+- 배포: GitHub main을 젠킨스가 빌드해 배포판으로 올린다(`Jenkinsfile`).
+- 안 된 것: 찾기 결과의 `evidence_kind`·`author`, 근거 위치 존재 확인, 편집자, 클라우드 AI 입구.
 - 확인 못 한 것: 공개 메모의 실제 사서 회차 뒤 `installed`와 `replaces` 반영(공개 메모 회차는 모델을 부르므로 시험하지 않았다). 비공개 메모는 모델 없이 반영되며 `installed`를 Windows와 Linux에서 확인했다.
 
 ## 질문 시험지 결과 (2026-11-30, 임시)
