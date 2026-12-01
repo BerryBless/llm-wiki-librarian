@@ -5,6 +5,7 @@ pub enum Fix {
     ReservedMarkup,
     Sensitive,
     Topic,
+    PrivateTopic,
     Evidence,
     CurrentParagraph,
     PrivateTarget,
@@ -111,6 +112,7 @@ impl Fix {
             Self::Topic => {
                 "wiki ask 결과에 나오는 주제 문서 경로를 --topic에 글자 그대로 지정하거나 --topic을 빼고 다시 올리십시오."
             }
+            Self::PrivateTopic => "공개 문서에 올릴 내용이면 --public을 쓰십시오.",
             Self::Evidence => {
                 "--evidence에 확인한 근거를, --body 또는 --body-file에 남길 사실을 적으십시오."
             }
@@ -220,6 +222,7 @@ impl Fix {
             Self::Topic => {
                 "wiki_ask 결과에 나오는 주제 문서 경로를 topic에 글자 그대로 적거나 topic을 빼고 다시 올리십시오."
             }
+            Self::PrivateTopic => "공개 문서에 올릴 내용이면 private를 false로 하십시오.",
             Self::Evidence => "evidence에 확인한 근거를, body에 남길 사실을 적으십시오.",
             Self::ReservedMarkup => {
                 "본문의 사서 관리 표식과 ^p- 블록 참조를 지우고, 대체 대상은 replaces에 적으십시오."
@@ -233,7 +236,16 @@ impl Fix {
                 "wiki_ask를 history: true로 불러 같은 번호가 나온 문서 경로를 확인하고 Rocky 서버 운영자에게 알리십시오."
             }
             Self::Busy => "실행 중인 사서 작업이 끝난 뒤 다시 부르십시오.",
-            Self::Config | Self::Held => "오류 내용을 Rocky 서버 운영자에게 알리십시오.",
+            Self::Config
+            | Self::Held
+            | Self::Init
+            | Self::Owner
+            | Self::Librarian
+            | Self::Store
+            | Self::StoreReady
+            | Self::StoreMismatch
+            | Self::StoreCount
+            | Self::StoreApproval => "오류 내용을 Rocky 서버 운영자에게 알리십시오.",
             _ => self.text(),
         }
     }

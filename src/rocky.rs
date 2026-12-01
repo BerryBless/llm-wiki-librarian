@@ -679,12 +679,12 @@ fn receipt_state(person: String, receipt: String) -> Result<Value> {
         return Err(not_own());
     }
     let c = rocky_config()?;
-    if memo_host(&c, &name)?.is_some_and(|host| host != person) {
-        return Err(not_own());
-    }
     let found = search::replacements(&c, std::slice::from_ref(&receipt))?
         .pop()
         .context("접수 번호 조회 결과가 없습니다")?;
+    if memo_host(&c, &name)?.is_some_and(|host| host != person) {
+        return Err(not_own());
+    }
     Ok(match found.target {
         search::Target::Waiting => json!({"receipt": receipt, "state": "accepted"}),
         search::Target::Held => {
@@ -841,18 +841,16 @@ fn memo_host(c: &Config, name: &str) -> Result<Option<String>> {
     };
     storage::plain(&path)?;
     let text = fs::read_to_string(&path)?;
-    let Some(head) = catalog::HEADER.captures(&text) else {
-        return Ok(Some(String::new()));
+    let Some(fields) = catalog::HEADER
+        .captures(&text)
+        .and_then(|head| serde_yaml::from_str::<serde_yaml::Mapping>(&head[1]).ok())
+    else {
+        return Ok(None);
     };
-    let fields: serde_yaml::Mapping =
-        serde_yaml::from_str(&head[1]).context("메모 머리말 형식 오류")?;
-    Ok(Some(
-        ["호스트", "host"]
-            .iter()
-            .find_map(|key| fields.get(*key).and_then(serde_yaml::Value::as_str))
-            .unwrap_or_default()
-            .to_owned(),
-    ))
+    Ok(["호스트", "host"]
+        .iter()
+        .find_map(|key| fields.get(*key).and_then(serde_yaml::Value::as_str))
+        .map(str::to_owned))
 }
 
 fn applied_source(c: &Config, name: &str) -> Result<Option<String>> {

@@ -1034,8 +1034,8 @@ fn save_memo(c: &Config, mut m: Memo, body: &str, attach: &[PathBuf], dry: bool)
                         folder.display(),
                         catalog::display_path(topic)
                     ),
-                    Fix::Topic,
-                    Some("공개 문서에 올릴 내용이면 --public을 쓰십시오.".into()),
+                    Fix::PrivateTopic,
+                    None,
                 )
             );
         }
