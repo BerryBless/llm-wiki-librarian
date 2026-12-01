@@ -262,6 +262,14 @@ impl std::fmt::Display for Issue {
     }
 }
 impl std::error::Error for Issue {}
+#[derive(Debug)]
+pub struct ArgumentReason(pub &'static str);
+impl std::fmt::Display for ArgumentReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for ArgumentReason {}
 pub fn problem(what: impl Into<String>, fix: Fix) -> anyhow::Error {
     advised(what, fix, None)
 }
@@ -319,10 +327,12 @@ pub fn argument_error(error: &clap::Error, command: Option<&str>) -> anyhow::Err
                 _ => format!("누락된 인자를 지정하십시오: {arg}"),
             },
         ),
-        E::ValueValidation if let Some(reason) = std::error::Error::source(error) => (
-            format!("{arg}에 유효한 값이 필요합니다"),
-            reason.to_string(),
-        ),
+        E::ValueValidation
+            if let Some(reason) = std::error::Error::source(error)
+                .and_then(|source| source.downcast_ref::<ArgumentReason>()) =>
+        {
+            (format!("{arg}에 유효한 값이 필요합니다"), reason.0.into())
+        }
         E::InvalidValue | E::ValueValidation => {
             let values = context(C::ValidValue);
             let fix = if values.is_empty() {

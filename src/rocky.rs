@@ -58,26 +58,33 @@ pub enum Action {
     },
 }
 
-fn allowed_host(value: &str) -> Result<String, String> {
-    match value.parse::<axum::http::uri::Authority>() {
-        Ok(authority) if !authority.as_str().contains('@') => Ok(value.to_owned()),
-        _ => Err("주소나 주소:포트만 적으십시오(예: wiki.example 또는 wiki.example:8765)".into()),
+fn authority(value: &str) -> Option<axum::http::uri::Authority> {
+    let authority = value.parse::<axum::http::uri::Authority>().ok()?;
+    let canonical = match authority.port_u16() {
+        Some(0) => return None,
+        Some(port) => format!("{}:{port}", authority.host()),
+        None => authority.host().to_owned(),
+    };
+    (authority.as_str() == canonical).then_some(authority)
+}
+
+fn allowed_host(value: &str) -> Result<String, remedy::ArgumentReason> {
+    match authority(value) {
+        Some(_) => Ok(value.to_owned()),
+        None => Err(remedy::ArgumentReason(
+            "주소나 주소:포트만 적으십시오(예: wiki.example 또는 wiki.example:8765)",
+        )),
     }
 }
 
-fn allowed_origin(value: &str) -> Result<String, String> {
-    let uri = value.parse::<axum::http::Uri>().ok();
-    match uri.as_ref().map(|u| (u.scheme_str(), u.authority())) {
-        Some((Some(scheme @ ("http" | "https")), Some(authority)))
-            if authority.port().is_some()
-                && !authority.as_str().contains('@')
-                && value == format!("{scheme}://{authority}") =>
-        {
+fn allowed_origin(value: &str) -> Result<String, remedy::ArgumentReason> {
+    match value.split_once("://") {
+        Some(("http" | "https", rest)) if authority(rest).is_some_and(|a| a.port().is_some()) => {
             Ok(value.to_owned())
         }
-        _ => {
-            Err("scheme://주소:포트 꼴로 포트까지 적으십시오(예: https://wiki.example:443)".into())
-        }
+        _ => Err(remedy::ArgumentReason(
+            "scheme://주소:포트 꼴로 포트까지 적으십시오(예: https://wiki.example:443)",
+        )),
     }
 }
 
