@@ -157,9 +157,11 @@ wiki rocky token list
 
 - 언어와 라이브러리: Rust, 공식 MCP SDK `rmcp` 3.12(Streamable HTTP, 상태 없는 JSON 응답), `axum` 0.8.
 - 띄우기: `wiki rocky serve --bind 127.0.0.1:8765` → `http://<주소>/mcp`. 모든 요청은 `Authorization: Bearer <토큰>`을 확인하고, 토큰 파일은 요청마다 다시 읽으므로 `revoke`가 바로 적용된다.
+- 사내 주소로 받으려면 `--allowed-host <사내 주소>`를 적는다(여러 번 적을 수 있음). 루프백(`localhost`, `127.0.0.1`, `::1`)은 늘 받는다. 목록 밖 Host는 HTTP 403이다(DNS rebinding 막기, rmcp 기본 동작).
+- `Origin` 머리글이 있는 요청(브라우저)은 `--allowed-origin <scheme://주소:포트>`로 적은 것만 받고, 적지 않으면 모두 HTTP 403이다(2026-12-01). 에이전트(Claude Code, Codex)는 `Origin`을 보내지 않으므로 영향이 없다. 토큰이 없으면 이 검사보다 먼저 401이다.
 - 된 것: `wiki_ask`(엄격 기준, `similar`, `coverage`, 동의어 표), 관리자 토큰과 관리자 도구 4개(`wiki_disable`, `wiki_enable`, `wiki_proposals`, `wiki_conflicts`), `wiki_memo`(근거 종류·올린 사람·첨부 1MB), `wiki_receipt`(본인 것만), 토큰 발급·끊기·목록, 토큰 없음·틀림·끊김 401, 사람별 사용 기록.
 - `private` 메모는 설정 `[limits] private_folder`가 있어야 받는다.
-- 안 된 것: HTTPS, 루프백 밖 주소 허용, 찾기 결과의 `evidence_kind`·`author`, 근거 위치 존재 확인, Linux 빌드, SVN→Jenkins 빌드·자동 배포.
+- 안 된 것: HTTPS, 찾기 결과의 `evidence_kind`·`author`, 근거 위치 존재 확인, Linux 빌드, SVN→Jenkins 빌드·자동 배포.
 - 확인 못 한 것: 실제 사서 회차 뒤 `installed`와 `replaces` 반영(사서 회차는 모델을 부르므로 시험하지 않았다).
 
 ## 질문 시험지 결과 (2026-11-30, 임시)
@@ -190,7 +192,8 @@ A와 D가 같아 더 단순한 A를 임시 기준으로 했다. 뒤에 동의어
 | `wiki_conflicts`가 뺀 문단을 보여 줌 | 고침 (비공개 본문은 사용자 결정으로 보여 준다) |
 | 오류 `fix`가 CLI 플래그 이름을 말함 | 고침: MCP 응답은 도구 칸 이름으로 말한다(2026-12-01 결정). `what`의 플래그 이름은 남김 |
 | 현재 문단을 빼도 `history: true`에서 옛 판이 보임 | 고침: 옛 판과 그 원자료를 숨긴다(2026-12-01 결정). 다른 문서에 있는 옛 판도 포함 |
-| `Origin` 머리글 미검사, 토큰 발급 동시 실행 잠금 없음 | 남김 |
+| `Origin` 머리글 미검사 | 고침: `--allowed-origin` 목록만 받는다(2026-12-01) |
+| 토큰 발급 동시 실행 잠금 없음 | 남김 |
 
 `beda4ad..5de2803` 2차 검증. 영수증 상태, 도구 설명의 필수 표시, 다른 비공개·`never_send` 경로, `limit` 검사는 문제없었다. 찾은 결함과 처리(같은 격리 위키에서 수정 전 빌드와 비교):
 

@@ -26,6 +26,16 @@ pub enum Action {
     Serve {
         #[arg(long, default_value = "127.0.0.1:8765")]
         bind: String,
+        #[arg(
+            long = "allowed-host",
+            help = "루프백 밖에서 받을 Host 이름(사내 주소). 여러 번 적을 수 있습니다"
+        )]
+        allowed_hosts: Vec<String>,
+        #[arg(
+            long = "allowed-origin",
+            help = "받을 브라우저 Origin(예: https://wiki.example:443). 없으면 Origin이 있는 요청을 모두 거부합니다"
+        )]
+        allowed_origins: Vec<String>,
     },
     #[command(about = "개인 토큰을 발급하거나 끊거나 목록을 봅니다")]
     Token {
@@ -80,7 +90,11 @@ fn digest(token: &str) -> String {
 
 pub fn command(c: &Config, action: Action) -> Result<Value> {
     match action {
-        Action::Serve { bind } => serve(&c.state, &bind),
+        Action::Serve {
+            bind,
+            allowed_hosts,
+            allowed_origins,
+        } => serve(&c.state, &bind, allowed_hosts, allowed_origins),
         Action::Token { action } => token(&c.state, action),
     }
 }
@@ -932,7 +946,12 @@ fn unauthorized() -> axum::response::Response {
     ))
 }
 
-fn serve(state: &Path, bind: &str) -> Result<Value> {
+fn serve(
+    state: &Path,
+    bind: &str,
+    allowed_hosts: Vec<String>,
+    allowed_origins: Vec<String>,
+) -> Result<Value> {
     let state = state.to_path_buf();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -944,7 +963,15 @@ fn serve(state: &Path, bind: &str) -> Result<Value> {
             StreamableHttpServerConfig::default()
                 .with_sse_keep_alive(None)
                 .with_legacy_session_mode(false)
-                .with_json_response(true),
+                .with_json_response(true)
+                .with_allowed_hosts(
+                    ["localhost", "127.0.0.1", "::1"]
+                        .map(String::from)
+                        .into_iter()
+                        .chain(allowed_hosts),
+                )
+                .with_allowed_origins(allowed_origins)
+                .enforce_origin_validation(),
         );
         let router = axum::Router::new().nest_service("/mcp", service).layer(
             axum::middleware::from_fn(
