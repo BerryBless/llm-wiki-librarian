@@ -4,7 +4,7 @@
 
 배포판은 젠킨스가 main에 들어온 커밋을 빌드하고 시험해 GitHub에 올립니다.
 
-이미 깔린 `wiki`나 `wiki-rocky` 서비스가 있으면 지우거나 덮어쓰지 않습니다. 1단계에서 멈추고 사용자에게 알립니다.
+이미 깔린 `wiki`나 `wiki-rocky` 서비스가 있으면 지우거나 덮어쓰지 않습니다. 1단계에서 멈추고, `ls -l <파일>`과 서비스 파일의 `User=` 줄로 누가 깐 것인지 사용자에게 알립니다. 한 서버의 서비스는 하나이므로, 기존 설치를 쓸지 관리자가 정리한 뒤 새로 깔지는 사용자가 정합니다.
 
 ## 0. 사용자에게 받을 것
 
@@ -14,6 +14,7 @@
 |---|---|---|
 | 동료가 접속할 서버 주소 | `wiki.example` | 5, 6 |
 | 인증서와 개인 키 PEM 파일 위치 | `/etc/pki/wiki/cert.pem`, `/etc/pki/wiki/key.pem` | 5 |
+| 사내 인증 기관 PEM 파일 위치(서버와 PC) | `/etc/pki/wiki/ca.pem` | 5, 6 |
 | 기존 위키를 옮겨 올지, 빈 위키로 시작할지 | 옮긴다면 위키 폴더 사본과 `wiki export` 묶음 위치 | 3 |
 | sudo를 쓸 수 있는지 | 방화벽 열기와 자동 시작 등록에 필요 | 6 |
 
@@ -21,7 +22,7 @@
 
 ## SSH로 설치하기
 
-에이전트가 서버가 아닌 곳에서 돌고 있으면, 0단계 질문에 SSH 접속 대상(`<계정>@<서버>`, 포트가 22가 아니면 포트도)을 더해 묻습니다. 이 계정이 1~3단계를 실행하고 서비스를 돌리는 계정(`<사용자>`)이 됩니다. 아래에서 `<대상>`은 `<계정>@<서버>`이고, 포트가 다르면 `ssh`에 `-p <포트>`, `scp`에 `-P <포트>`를 붙입니다.
+에이전트가 서버가 아닌 곳에서 돌고 있으면, 0단계 질문에 SSH 접속 대상(`<계정>@<서버>`, 포트가 22가 아니면 포트도)을 더해 묻습니다. 이 계정이 1~3단계를 실행하고 서비스를 돌리는 계정(`<사용자>`)이 됩니다. 아래에서 `<대상>`은 `<계정>@<서버>`이고, 포트가 다르면 `ssh`에 `-p <포트>`, `scp`에 `-P <포트>`를 붙입니다. 사용자가 `ssh -F <설정> <별칭>`처럼 SSH 인자를 통째로 주면 그 인자를 `ssh`와 `scp`에 그대로 붙이고 `<대상>` 자리에 별칭을 씁니다.
 
 에이전트는 비밀번호를 묻거나 받지 않습니다. 비밀번호를 쳐야 하는 일은 사용자가 자기 터미널에서 합니다.
 
@@ -104,7 +105,7 @@ wait "$pid" || true
 ssh -o BatchMode=yes <대상> 'sudo -n true && echo sudo-ok'
 ```
 
-`sudo-ok`가 나오면 6단계를 같은 방식으로 스크립트 하나로 보냅니다. 서비스 파일의 `<사용자>`는 SSH 계정입니다. `sudo-ok`가 나오지 않으면(비밀번호 요구, sudo 권한 없음) 에이전트는 6단계를 실행하지 않고, 사용자가 `ssh -t <대상>`으로 접속해 직접 실행할 6단계 명령을 채워서 알려 줍니다. 6단계가 끝나면 PC에서 `curl -sS -o NUL -w "%{http_code}" -X POST https://<서버 주소>:8765/mcp`(리눅스·맥은 `-o /dev/null`)로 방화벽까지 열렸는지 확인합니다. `401`이면 됩니다. Windows `curl.exe`가 `the revocation status is unknown`으로 멈추면 사내 인증 기관이 폐기 목록을 내지 않는 것이므로 확인할 때만 `--ssl-no-revoke`를 붙입니다.
+`sudo-ok`가 나오면 6단계를 같은 방식으로 스크립트 하나로 보냅니다. 서비스 파일의 `<사용자>`는 SSH 계정입니다. `sudo-ok`가 나오지 않으면(비밀번호 요구, sudo 권한 없음) 에이전트는 6단계를 실행하지 않고, 채운 6단계 명령을 사용자에게 알려 줍니다. `sudo -n` 결과로는 비밀번호만 필요한지 권한이 아예 없는지 구분되지 않으므로 두 길을 함께 적습니다. 그 계정에 sudo 권한이 있으면 사용자가 `ssh -t <대상>`으로 들어가 실행하고, 없으면 관리자가 자기 계정에서 실행합니다(이때 `~/.local/bin/wiki`는 `/home/<사용자>/.local/bin/wiki`로 바꿔 적습니다). 6단계가 끝나면 PC에서 `curl -sS --cacert <사내 인증 기관 PEM> -o NUL -w "%{http_code}" -X POST https://<서버 주소>:8765/mcp`(리눅스·맥은 `-o /dev/null`, PC가 사내 인증 기관을 이미 믿으면 `--cacert`는 뺌)로 방화벽까지 열렸는지 확인합니다. `401`이면 됩니다. Windows `curl.exe`가 `the revocation status is unknown`으로 멈추면 사내 인증 기관이 폐기 목록을 내지 않는 것이므로 확인할 때만 `--ssl-no-revoke`를 붙입니다.
 
 ### 사용자가 직접 하는 일
 
@@ -136,6 +137,10 @@ rm -r "$tmp"
 ```
 
 `~/.local/bin`이 PATH에 없으면 `~/.bashrc`에 더합니다.
+
+```sh
+grep -q '.local/bin' ~/.bashrc || echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+```
 
 ## 3. 위키 만들기
 
@@ -241,7 +246,7 @@ rm -r "$tmp"
 
 ## 지우기
 
-`sudo systemctl disable --now wiki-rocky`로 서비스를 멈추고 `/etc/systemd/system/wiki-rocky.service`, `/usr/local/bin/wiki`, `~/.local/bin/wiki`를 지웁니다. 위키 폴더와 상태 폴더는 사용자가 지우라고 할 때만 지웁니다.
+`sudo systemctl disable --now wiki-rocky`로 서비스를 멈추고 `/etc/systemd/system/wiki-rocky.service`, `/usr/local/bin/wiki`, `~/.local/bin/wiki`를 지웁니다. 위키 폴더와 상태 폴더는 사용자가 지우라고 할 때만 지웁니다. 부록으로 Rust를 설치했다면 `rustup self uninstall -y`로 `~/.cargo`, `~/.rustup`과 셸 설정의 PATH 줄을 지웁니다.
 
 ## 부록: 소스 빌드
 
@@ -249,11 +254,10 @@ rm -r "$tmp"
 
 ```sh
 command -v git && command -v cc || { echo 'git이나 cc가 없습니다'; exit 1; }
-command -v cargo || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
-. "$HOME/.cargo/env"
+command -v cargo || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal; . "$HOME/.cargo/env"; }
 git clone --depth 1 https://github.com/BerryBless/llm-wiki-librarian "$tmp/src"
 (cd "$tmp/src" && cargo build --release --locked)
 cp "$tmp/src/target/release/wiki" "$tmp/wiki-linux-x86_64"
 ```
 
-`git`이나 `cc`가 없으면 멈추고, 관리자에게 `sudo dnf install -y git gcc`를 부탁하라고 사용자에게 알립니다. Rust는 사용자 홈(`~/.cargo`)에만 설치되며 sudo가 필요 없습니다. 이 빌드는 서버의 glibc에 묶입니다. 그다음 2단계로 갑니다.
+`git`이나 `cc`가 없으면 멈추고, 관리자에게 `sudo dnf install -y git gcc`를 부탁하라고 사용자에게 알립니다. Rust는 사용자 홈에만 설치되며 sudo가 필요 없습니다. rustup은 `~/.cargo`(약 200MB)와 `~/.rustup`(약 600MB)을 만들고 `~/.bashrc`와 `~/.profile`에 PATH 줄을 더합니다. 이 빌드는 서버의 glibc에 묶입니다. 그다음 2단계로 갑니다.
