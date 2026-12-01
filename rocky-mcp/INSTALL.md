@@ -4,7 +4,7 @@
 
 배포판은 젠킨스가 main에 들어온 커밋을 빌드하고 시험해 GitHub에 올립니다.
 
-이미 깔린 `wiki`나 `wiki-rocky`·`wiki-librarian` 서비스가 있으면 지우거나 덮어쓰지 않습니다. 1단계에서 멈추고, `ls -l <파일>`, 서비스 파일의 `User=` 줄, `systemctl is-active wiki-rocky wiki-librarian`으로 누가 깔았고 지금 도는지 사용자에게 알립니다. 한 서버의 서비스는 하나이므로, 기존 설치를 쓸지 새로 깔지는 사용자가 정합니다. 새로 깔라고 하면 기존 서비스를 `sudo systemctl disable --now wiki-rocky wiki-librarian`으로 끄고, 1단계 확인 줄을 빼고 이어 갑니다. 기존 파일은 2·6단계가 덮어씁니다.
+이미 깔린 `wiki`나 `wiki-rocky`·`wiki-librarian`·`wiki-editor` 서비스가 있으면 지우거나 덮어쓰지 않습니다. 1단계에서 멈추고, `ls -l <파일>`, 서비스 파일의 `User=` 줄, `systemctl is-active wiki-rocky wiki-librarian wiki-editor.timer`로 누가 깔았고 지금 도는지 사용자에게 알립니다. 한 서버의 서비스는 하나이므로, 기존 설치를 쓸지 새로 깔지는 사용자가 정합니다. 새로 깔라고 하면 기존 서비스를 `sudo systemctl disable --now wiki-rocky wiki-librarian wiki-editor.timer`로 끄고, 1단계 확인 줄을 빼고 이어 갑니다. 기존 파일은 2·6단계가 덮어씁니다.
 
 ## 0. 사용자에게 받을 것
 
@@ -101,7 +101,7 @@ ssh -o BatchMode=yes <대상> 'sudo -n true && echo sudo-ok'
 먼저 기존 설치를 확인하고, 최신 배포판의 리눅스 실행 파일을 빈 임시 폴더에 받아 SHA256을 대조합니다. 값이 다르면 설치하지 않고 멈춥니다. 1단계, 부록, 2단계는 `$tmp`를 함께 쓰므로 한 셸에서 이어 실행합니다.
 
 ```sh
-found=0; for f in ~/.local/bin/wiki /usr/local/bin/wiki /etc/systemd/system/wiki-rocky.service /etc/systemd/system/wiki-librarian.service; do if [ -e "$f" ]; then echo "이미 설치된 파일이 있습니다: $f"; found=1; fi; done; [ "$found" = 0 ] || exit 1
+found=0; for f in ~/.local/bin/wiki /usr/local/bin/wiki /etc/systemd/system/wiki-rocky.service /etc/systemd/system/wiki-librarian.service /etc/systemd/system/wiki-editor.service /etc/systemd/system/wiki-editor.timer; do if [ -e "$f" ]; then echo "이미 설치된 파일이 있습니다: $f"; found=1; fi; done; [ "$found" = 0 ] || exit 1
 base=https://github.com/BerryBless/llm-wiki-librarian/releases/latest/download
 tmp=$(mktemp -d)
 curl -fsSL -o "$tmp/wiki-linux-x86_64" "$base/wiki-linux-x86_64"
@@ -128,15 +128,17 @@ grep -q '.local/bin' ~/.bashrc || echo 'export PATH="$HOME/.local/bin:$PATH"' >>
 
 ## 3. 위키 만들기
 
-사용자가 위치를 말하지 않았으면 위키 폴더 `~/LLM-Wiki`, 상태 폴더 `~/.local/state/wiki-librarian`을 씁니다.
+사용자가 위치를 말하지 않았으면 볼트 폴더 `~/vault`, 그 안의 위키 폴더 `~/vault/LLM-Wiki`, 상태 폴더 `~/.local/state/wiki-librarian`을 씁니다. 편집자는 하루 정리 노트를 위키 밖·볼트 안의 폴더에 쓰므로 위키를 볼트 폴더 안에 둡니다.
 
 ```sh
-wiki init --wiki-dir ~/LLM-Wiki --state-dir ~/.local/state/wiki-librarian
-mkdir -p ~/LLM-Wiki/wiki/비공개
+mkdir -p ~/vault
+wiki init --wiki-dir ~/vault/LLM-Wiki --state-dir ~/.local/state/wiki-librarian
+mkdir -p ~/vault/LLM-Wiki/wiki/비공개
+printf 'vault_root = "%s"\n' "$HOME/vault" >> ~/.config/wiki-librarian/config.toml
 printf '\n[limits]\nprivate_folder = "wiki/비공개"\nheld_days = 7\n' >> ~/.config/wiki-librarian/config.toml
 ```
 
-`private_folder`가 있어야 동료가 `private` 메모를 올릴 수 있습니다. `held_days = 7`은 7일 지난 보류 메모를 사서 회차 때 지웁니다(Rocky 결정). 옮겨 온 위키에 이미 오래된 보류가 있으면 첫 회차에 한꺼번에 지워지므로, 그때는 `wiki run --dry-run`의 `purge` 목록을 사용자에게 먼저 보여 줍니다. `config.toml`에 이미 `[limits]`가 있으면 새로 더하지 말고 그 절에 두 줄만 넣습니다.
+`vault_root`는 `[limits]` 같은 절보다 위에 있어야 하므로 `wiki init` 바로 뒤에 더합니다. `private_folder`가 있어야 동료가 `private` 메모를 올릴 수 있습니다. `held_days = 7`은 7일 지난 보류 메모를 사서 회차 때 지웁니다(Rocky 결정). 옮겨 온 위키에 이미 오래된 보류가 있으면 첫 회차에 한꺼번에 지워지므로, 그때는 `wiki run --dry-run`의 `purge` 목록을 사용자에게 먼저 보여 줍니다. `config.toml`에 이미 `[limits]`가 있으면 새로 더하지 말고 그 절에 두 줄만 넣습니다.
 
 기존 위키를 옮겨 오면 `wiki init` 전에 위키 폴더 사본을 그 자리에 두고, `wiki init` 직후 `wiki import --from <묶음>`을 실행합니다. 옮기기 전 기기의 정리 사서는 먼저 멈추고, 이 서버에서 `wiki claim`으로 담당을 넘겨받습니다. 자세한 순서는 [README의 설치와 이사](../README.md#설치와-이사)에 있습니다.
 
@@ -165,6 +167,24 @@ command = ["$HOME/.local/bin/claude", "-p", "--safe-mode", "--restricted", "--to
 EOF
 wiki trial
 ```
+
+편집자 설정도 더합니다. 편집자는 매일 04:00 위키를 점검해 고칠 것을 메모로 냅니다. 처음에는 시험 운전(`dry_run = true`)이라 메모를 대기함이 아닌 편집자 상태 폴더(`~/.local/state/wiki-editor/dry-run/`)에만 씁니다. 관리자가 MCP 도구 `wiki_editor`로 결과를 보고 해제합니다. `stale_state`는 서버에서 현재 사실을 대조할 수 없어 끕니다.
+
+```sh
+mkdir -p ~/vault/'편집자 알림'
+cat >> ~/.config/wiki-librarian/config.toml <<'EOF'
+
+[editor]
+dry_run = true
+notice_dir = "편집자 알림"
+
+[editor.rules.stale_state]
+enabled = false
+EOF
+wiki lint > /dev/null && echo 편집자 설정 확인
+```
+
+다른 규칙을 끄려면 같은 꼴로 `[editor.rules.<규칙>]`에 `enabled = false`를 적습니다. 규칙 이름은 [설정 문서](../docs/config.md#editor)에 있습니다. `[editor]`가 있으면 모든 `wiki` 명령이 알림 폴더를 확인하므로, 폴더가 없으면 입구와 사서도 뜨지 않습니다.
 
 `wiki trial`은 기본 견본 76개를 견본마다 모델로 판정하므로 `claude -p`를 76번 넘게 부르고, 그만큼 구독 사용량을 씁니다. 걸리는 시간은 재 보지 않았으니 미리 사용자에게 알립니다. `"passed": true`가 나와야 합니다. `모델 실행 파일을 찾을 수 없습니다`면 4단계 설치 경로를 확인합니다. 그 밖의 오류는 출력의 `what`과 `fix`를 그대로 사용자에게 알립니다. `config.toml`에 이미 `[model]`이 있으면 새로 더하지 말고 사용자에게 알립니다.
 
@@ -253,6 +273,45 @@ systemctl status wiki-librarian --no-pager
 
 `active (running)`이어야 합니다. 사서가 `모델 명령을 시작할 수 없습니다`로 거듭 다시 뜨면, SELinux가 서비스의 홈 폴더 실행 파일(`~/.local/bin/claude`) 실행을 막은 것일 수 있습니다. `sudo ausearch -m avc -ts recent`로 확인해 사용자에게 알립니다.
 
+4단계에서 편집자 설정을 더했다면 편집자 타이머도 등록합니다. `sudo tee /etc/systemd/system/wiki-editor.service`로 아래 내용을 적습니다. `<홈>`은 `<사용자>`의 홈 폴더 절대 경로입니다.
+
+```ini
+[Unit]
+Description=Wiki editor
+
+[Service]
+Type=oneshot
+User=<사용자>
+Environment=PATH=<홈>/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/local/bin/wiki editor-run -- --model claude-sonnet-5-5 --tools Read,Glob,Grep,Bash \
+    --allowedTools Read Glob Grep "Bash(ls:*)" "Bash(cat:*)" "Bash(grep:*)" "Bash(systemctl --user status:*)" \
+    "Bash(git log:*)" "Bash(wiki ask:*)" "Bash(wiki lint)" "Bash(wiki held:*)" "Bash(wiki memo --editor:*)" \
+    "Bash(wiki editor-record:*)" "Bash(wiki editor-report --dry-run)" --disallowedTools Write Edit NotebookEdit WebFetch WebSearch
+TimeoutStartSec=1h
+```
+
+`sudo tee /etc/systemd/system/wiki-editor.timer`로 아래 내용을 적습니다.
+
+```ini
+[Unit]
+Description=Daily wiki editor
+
+[Timer]
+OnCalendar=*-*-* 04:00:00 Asia/Seoul
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now wiki-editor.timer
+systemctl list-timers wiki-editor.timer --no-pager
+```
+
+다음 실행 시각이 04:00이어야 합니다. 편집자 한 회차는 구독 `claude -p`를 부르고 55분까지 돕니다. 실패하면 다시 시도하지 않고 다음 날 04:00에 돕니다. 바로 돌려 보려면 `sudo systemctl start wiki-editor.service`이며, 구독 사용량을 쓰므로 사용자가 원할 때만 합니다.
+
 ## 7. 토큰 나눠 주기
 
 토큰은 사람마다 하나이고 발급할 때 한 번만 보입니다. 에이전트는 토큰을 대신 발급하거나 대화·파일에 옮기지 않습니다. 사용자가 서버 터미널에서 직접 실행하도록 명령만 알려 줍니다.
@@ -272,19 +331,19 @@ sudo -u <사용자> -i wiki rocky token issue --person <관리자 이름> --admi
 
 ## 갱신
 
-1단계로 새 배포 파일을 받아 대조한 뒤(기존 설치 확인 줄은 빼고) 바꿉니다. 사서 없이 설치했으면 명령에서 `wiki-librarian`을 뺍니다.
+1단계로 새 배포 파일을 받아 대조한 뒤(기존 설치 확인 줄은 빼고) 바꿉니다. 사서 없이 설치했으면 명령에서 `wiki-librarian`과 `wiki-editor.timer`를 뺍니다. 편집자가 도는 중(`systemctl is-active wiki-editor.service`가 `activating`)이면 끝난 뒤에 바꿉니다.
 
 ```sh
 install -m 755 "$tmp/wiki-linux-x86_64" ~/.local/bin/wiki
-sudo systemctl stop wiki-rocky wiki-librarian
+sudo systemctl stop wiki-rocky wiki-librarian wiki-editor.timer
 sudo install -m 755 "$tmp/wiki-linux-x86_64" /usr/local/bin/wiki
-sudo systemctl start wiki-rocky wiki-librarian
+sudo systemctl start wiki-rocky wiki-librarian wiki-editor.timer
 rm -r "$tmp"
 ```
 
 ## 지우기
 
-사서 없이 설치했으면 아래에서 `wiki-librarian`을 뺍니다. `sudo systemctl disable --now wiki-rocky wiki-librarian`으로 서비스를 멈추고 `/etc/systemd/system/wiki-rocky.service`, `/etc/systemd/system/wiki-librarian.service`, `/usr/local/bin/wiki`, `~/.local/bin/wiki`를 지웁니다. 위키 폴더와 상태 폴더는 사용자가 지우라고 할 때만 지웁니다. 방화벽은 `sudo firewall-cmd --permanent --remove-port=8765/tcp && sudo firewall-cmd --reload`로 닫습니다. 4단계에서 Claude Code를 깔았다면 `~/.local/bin/claude`, `~/.local/share/claude`, 구독 로그인 정보가 든 `~/.claude`를 지웁니다. 부록으로 Rust를 설치했다면 `rustup self uninstall -y`로 `~/.cargo`, `~/.rustup`과 셸 설정의 PATH 줄을 지웁니다.
+사서 없이 설치했으면 아래에서 `wiki-librarian`과 편집자 파일을 뺍니다. `sudo systemctl disable --now wiki-rocky wiki-librarian wiki-editor.timer`로 서비스를 멈추고 `/etc/systemd/system/wiki-rocky.service`, `/etc/systemd/system/wiki-librarian.service`, `/etc/systemd/system/wiki-editor.service`, `/etc/systemd/system/wiki-editor.timer`, `/usr/local/bin/wiki`, `~/.local/bin/wiki`를 지웁니다. 볼트 폴더(위키 폴더 포함)와 상태 폴더(편집자 상태 `~/.local/state/wiki-editor` 포함)는 사용자가 지우라고 할 때만 지웁니다. 방화벽은 `sudo firewall-cmd --permanent --remove-port=8765/tcp && sudo firewall-cmd --reload`로 닫습니다. 4단계에서 Claude Code를 깔았다면 `~/.local/bin/claude`, `~/.local/share/claude`, 구독 로그인 정보가 든 `~/.claude`를 지웁니다. 부록으로 Rust를 설치했다면 `rustup self uninstall -y`로 `~/.cargo`, `~/.rustup`과 셸 설정의 PATH 줄을 지웁니다.
 
 ## 부록: 소스 빌드
 

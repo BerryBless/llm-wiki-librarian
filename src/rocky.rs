@@ -236,7 +236,8 @@ fn holder_of(state: &Path, header: Option<&str>) -> Result<Option<Person>> {
         }))
 }
 
-const ADMIN_TOOLS: [&str; 4] = [
+const ADMIN_TOOLS: [&str; 5] = [
+    "wiki_editor",
     "wiki_disable",
     "wiki_enable",
     "wiki_proposals",
@@ -332,6 +333,26 @@ struct DisableRequest {
 struct EnableRequest {
     #[schemars(description = "찾기에 되돌릴 문서 경로 또는 문단 번호")]
     target: String,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum EditorAction {
+    View,
+    Discard,
+    Release,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct EditorRequest {
+    #[schemars(
+        description = "view(기본): 시험 운전 여부, 마지막 하루 요약, 실패, 사용자 몫·판정불가 목록. discard: 편집자가 판정한 보류 하나를 버림으로 기록. release: 시험 운전 해제"
+    )]
+    action: Option<EditorAction>,
+    #[schemars(description = "discard할 보류 이름. view의 open 목록에서 key가 inbox/보류/로 시작하는 항목의 그 뒤 이름")]
+    held: Option<String>,
+    #[schemars(description = "discard 이유 한 줄")]
+    reason: Option<String>,
 }
 
 fn person_of(parts: &axum::http::request::Parts) -> Result<String, ErrorData> {
@@ -488,6 +509,22 @@ impl Librarian {
         }
         blocking(conflicts, Fix::Held).await
     }
+
+    #[tool(
+        name = "wiki_editor",
+        description = "관리자 전용. 편집자의 마지막 하루 요약, 실패, 사용자 몫·판정불가 목록을 봅니다. 보류 하나를 버림으로 기록하거나 시험 운전을 해제합니다. 반영할 내용은 wiki_memo의 replaces나 retracts로 올립니다."
+    )]
+    async fn wiki_editor(
+        &self,
+        Extension(parts): Extension<axum::http::request::Parts>,
+        Parameters(request): Parameters<EditorRequest>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let admin = match admin_of(&parts) {
+            Ok(name) => name,
+            Err(refused) => return Ok(refused),
+        };
+        blocking(move || editor_tool(admin, request), Fix::Editor).await
+    }
 }
 
 #[tool_handler]
@@ -583,6 +620,72 @@ fn synonyms() -> Result<Vec<BTreeSet<String>>> {
                 .collect()
         })
         .collect()
+}
+
+fn editor_release_path(c: &Config) -> PathBuf {
+    c.editor.state_file.with_file_name("release.json")
+}
+
+fn editor_tool(admin: String, r: EditorRequest) -> Result<Value> {
+    let c = rocky_config()?;
+    let path = config_path()?;
+    let mut doc = fs::read_to_string(&path)?
+        .parse::<DocumentMut>()
+        .map_err(|_| anyhow::anyhow!("설정 TOML 형식 오류"))?;
+    ensure!(
+        doc.get("editor").is_some(),
+        "이 서버에는 편집자가 설정되지 않았습니다. 설치 문서의 편집자 단계로 [editor]를 더하십시오"
+    );
+    match r.action.unwrap_or(EditorAction::View) {
+        EditorAction::View => {
+            let day = editor::last_day(&c)?;
+            let released = match fs::read(editor_release_path(&c)) {
+                Ok(bytes) => serde_json::from_slice::<Value>(&bytes)?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Value::Null,
+                Err(e) => return Err(e.into()),
+            };
+            Ok(json!({
+                "dry_run": c.editor.dry_run,
+                "released": released,
+                "last_run": day.as_ref().map(|d| d.date.clone()),
+                "failures": day.as_ref().map(|d| d.failures()).unwrap_or_default(),
+                "summary": day.as_ref().map(|d| d.summary.clone()),
+                "open": editor::open_items(&c)?,
+            }))
+        }
+        EditorAction::Discard => {
+            let name = r.held.context("discard에는 held 이름이 필요합니다")?;
+            let reason = r.reason.context("discard에는 reason 한 줄이 필요합니다")?;
+            let key = format!("inbox/보류/{name}");
+            let state = editor::read(&c.editor.state_file)?;
+            let rule = state
+                .held
+                .get(&key)
+                .and_then(|v| v["rule"].as_str())
+                .context("편집자가 판정한 보류가 아닙니다. view의 open 목록에서 이름을 확인하십시오")?
+                .to_owned();
+            editor::record(
+                &c,
+                &rule,
+                None,
+                Some(name),
+                "버림",
+                &format!("사용자 판정: {reason} · {admin}"),
+            )
+        }
+        EditorAction::Release => {
+            ensure!(
+                c.editor.dry_run,
+                "시험 운전이 이미 해제되어 있습니다"
+            );
+            let _lock = editor::lock(&c)?;
+            let record = json!({"by": admin, "at": kst().to_rfc3339()});
+            doc["editor"]["dry_run"] = toml_edit::value(false);
+            editor::replace(&path, doc.to_string().as_bytes())?;
+            editor::replace(&editor_release_path(&c), &serde_json::to_vec(&record)?)?;
+            Ok(json!({"dry_run": false, "released": record}))
+        }
+    }
 }
 
 fn rocky_config() -> Result<Config> {

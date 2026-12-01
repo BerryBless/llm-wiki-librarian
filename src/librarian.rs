@@ -1193,7 +1193,7 @@ fn status(
         .map(|(path, kind)| format!("{path} — 민감정보 패턴({kind})"))
         .collect();
     let text = format!(
-        "# 사서 현황\n\n{}\n\n{}\n\n대기 {}건 · 회차 상한 {}\n\n## 보류\n{}\n\n## 실패\n{}\n\n## 격리\n{}\n\n## 정리 제안\n{}\n\n## 최근 7일\n{}\n\n## 민감정보로 검색에서 제외된 문서\n{}\n\n## 점검\n\n{check}",
+        "# 사서 현황\n\n{}\n\n{}\n\n대기 {}건 · 회차 상한 {}{}\n\n## 보류\n{}\n\n## 실패\n{}\n\n## 격리\n{}\n\n## 정리 제안\n{}\n\n## 최근 7일\n{}\n\n## 민감정보로 검색에서 제외된 문서\n{}\n\n## 점검\n\n{check}",
         service::heartbeat()?,
         if c.remote.is_empty() {
             "원격 백업 꺼짐"
@@ -1202,6 +1202,11 @@ fn status(
         },
         remaining,
         if limit { "도달" } else { "미도달" },
+        match editor::status_line(c) {
+            Ok(Some(line)) => format!("\n\n{line}"),
+            Ok(None) => String::new(),
+            Err(e) => format!("\n\n편집자 상태 확인 실패: {e}"),
+        },
         list(held),
         list(
             failures

@@ -419,3 +419,89 @@ pub fn reflected_state(
     }
     Ok((state, reflected))
 }
+
+pub struct Day {
+    pub date: String,
+    pub summary: String,
+}
+
+impl Day {
+    pub fn failures(&self) -> Vec<&str> {
+        self.summary
+            .lines()
+            .skip_while(|line| *line != "## 실패")
+            .skip(1)
+            .take_while(|line| !line.starts_with("## "))
+            .filter_map(|line| line.strip_prefix("- "))
+            .filter(|line| *line != "없음")
+            .collect()
+    }
+}
+
+pub fn last_day(c: &Config) -> Result<Option<Day>> {
+    let dir = c
+        .editor
+        .state_file
+        .parent()
+        .context("편집자 상태 폴더가 없습니다")?
+        .join("summaries");
+    if !dir.try_exists()? {
+        return Ok(None);
+    }
+    let mut latest: Option<String> = None;
+    for entry in fs::read_dir(&dir)? {
+        let name = entry?.file_name();
+        let Some(date) = name.to_str().and_then(|n| n.strip_suffix(".md")) else {
+            continue;
+        };
+        if chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
+            && latest.as_deref().is_none_or(|l| l < date)
+        {
+            latest = Some(date.to_owned());
+        }
+    }
+    latest
+        .map(|date| {
+            let summary = fs::read_to_string(dir.join(format!("{date}.md")))?;
+            Ok(Day { date, summary })
+        })
+        .transpose()
+}
+
+pub fn open_items(c: &Config) -> Result<Vec<Value>> {
+    let state = read(&c.editor.state_file)?;
+    Ok([("paragraph", &state.paragraphs), ("held", &state.held)]
+        .into_iter()
+        .flat_map(|(kind, table)| {
+            table
+                .iter()
+                .filter(|(_, v)| matches!(v["result"].as_str(), Some("사용자몫" | "판정불가")))
+                .map(move |(key, v)| {
+                    json!({"kind":kind,"key":key,"rule":v["rule"],"result":v["result"],"checked":v["checked"],"note":v["note"],"path":v.get("path")})
+                })
+        })
+        .collect())
+}
+
+pub fn status_line(c: &Config) -> Result<Option<String>> {
+    let Some(day) = last_day(c)? else {
+        return Ok(None);
+    };
+    let state = read(&c.editor.state_file)?;
+    let processed = state
+        .paragraphs
+        .values()
+        .chain(state.held.values())
+        .filter(|v| v["checked"].as_str().is_some_and(|t| t.starts_with(&day.date)))
+        .count();
+    let owed = state
+        .held
+        .values()
+        .filter(|v| v["result"] == "사용자몫")
+        .count();
+    Ok(Some(format!(
+        "편집자 마지막 실행 {} · 처리 {processed}건 · 사용자 몫 {owed}건 · 실패 {}건",
+        day.date,
+        day.failures().len()
+    )))
+}
