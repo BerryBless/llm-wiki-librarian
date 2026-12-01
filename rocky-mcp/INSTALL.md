@@ -1,6 +1,6 @@
 # 서버로 설치해줘
 
-에이전트가 이 저장소 주소와 함께 "설치해줘"를 받았을 때 따르는 절차입니다. 결과는 사내 리눅스 서버(Rocky Linux 9 x86-64 기준)에서 HTTPS로 도는 위키 MCP 입구입니다. 사용자가 PC에 개인 위키를 깔아 달라고 하면 저장소 맨 위의 [INSTALL.md](../INSTALL.md)를 따릅니다.
+에이전트가 이 저장소 주소와 함께 "설치해줘"를 받았을 때 따르는 절차입니다. 에이전트가 서버 밖(사용자 PC)에서 돌고 있으면 [SSH로 설치하기](#ssh로-설치하기)대로 서버에 들어가 같은 절차를 실행합니다. 결과는 사내 리눅스 서버(Rocky Linux 9 x86-64 기준)에서 HTTPS로 도는 위키 MCP 입구입니다. 사용자가 PC에 개인 위키를 깔아 달라고 하면 저장소 맨 위의 [INSTALL.md](../INSTALL.md)를 따릅니다.
 
 배포판은 젠킨스가 main에 들어온 커밋을 빌드하고 시험해 GitHub에 올립니다.
 
@@ -18,6 +18,98 @@
 | sudo를 쓸 수 있는지 | 방화벽 열기와 자동 시작 등록에 필요 | 6 |
 
 인증서는 사내 인증 기관이 발급한 것을 씁니다. 인증서 파일에는 중간 인증서까지 넣고, 개인 키는 암호 없이 둡니다. 두 파일은 1~3단계를 실행할 계정이 읽을 수 있어야 합니다. root만 읽을 수 있으면 5단계에서 `Permission denied`로 멈춥니다. 에이전트는 개인 키 내용을 열거나 대화와 파일에 옮기지 않습니다.
+
+## SSH로 설치하기
+
+에이전트가 서버가 아닌 곳에서 돌고 있으면, 0단계 질문에 SSH 접속 대상(`<계정>@<서버>`, 포트가 22가 아니면 포트도)을 더해 묻습니다. 이 계정이 1~3단계를 실행하고 서비스를 돌리는 계정(`<사용자>`)이 됩니다. 아래에서 `<대상>`은 `<계정>@<서버>`이고, 포트가 다르면 `ssh`에 `-p <포트>`, `scp`에 `-P <포트>`를 붙입니다.
+
+에이전트는 비밀번호를 묻거나 받지 않습니다. 비밀번호를 쳐야 하는 일은 사용자가 자기 터미널에서 합니다.
+
+먼저 접속을 확인합니다.
+
+```sh
+ssh -o BatchMode=yes <대상> 'echo ok; uname -m'
+```
+
+| 결과 | 뜻 | 할 일 |
+|---|---|---|
+| `ok`, `x86_64` | 키로 접속됨 | 계속 진행 |
+| `Host key verification failed` | 처음 접속하는 서버 | 사용자가 직접 `ssh <대상>`으로 한 번 접속해 서버 지문을 확인하고 받아들이게 합니다. 에이전트가 `StrictHostKeyChecking=no`로 넘기지 않습니다 |
+| `Permission denied` | 키가 등록되지 않음 | 아래 키 등록을 사용자에게 안내합니다 |
+
+키 등록은 사용자가 PC 터미널에서 합니다. 키가 없으면 `ssh-keygen -t ed25519`로 만들고, 공개 키를 서버에 넣습니다. 이때 서버 비밀번호를 한 번 묻습니다.
+
+```powershell
+Get-Content "$env:USERPROFILE\.ssh\id_ed25519.pub" | ssh <대상> "umask 077; mkdir -p ~/.ssh; cat >> ~/.ssh/authorized_keys"
+```
+
+리눅스·맥에서는 `ssh-copy-id <대상>`을 씁니다.
+
+### 명령 보내는 법
+
+SSH 호출은 매번 새 셸이라 변수와 현재 폴더가 이어지지 않습니다. 그래서 단계 묶음 하나를 스크립트 하나로 서버에 보냅니다. 스크립트 첫 줄에는 `set -e`와 `export PATH="$HOME/.local/bin:$PATH"`를 둡니다. 비대화형 SSH 셸은 `~/.bashrc`의 PATH를 읽지 않을 수 있기 때문입니다.
+
+| 묶음 | 단계 |
+|---|---|
+| 설치 | 1단계, (필요하면) 부록, 2단계, 3단계 |
+| 띄워 보기 | 아래 SSH용 5단계 |
+| 자동 시작 | 6단계 (sudo) |
+
+설치 묶음에서는 1단계 마지막 줄 대신 아래 분기를 넣어, 배포판에 MCP 입구가 없을 때만 부록이 돌게 합니다.
+
+```sh
+if "$tmp/wiki-linux-x86_64" rocky serve --help 2>/dev/null | grep -q -- --tls-cert; then :; else
+<부록 명령>
+fi
+```
+
+POSIX 셸(Git Bash, WSL, 리눅스, 맥)이 있으면 heredoc으로 보냅니다.
+
+```sh
+ssh -o BatchMode=yes <대상> bash -s <<'EOF'
+set -e
+export PATH="$HOME/.local/bin:$PATH"
+<단계 명령>
+EOF
+```
+
+PowerShell만 있으면 PowerShell 파이프가 줄 끝과 한글을 바꾸므로 파이프로 보내지 않습니다. 스크립트를 UTF-8(BOM 없음), LF 줄 끝 파일로 저장해 복사한 뒤 실행합니다.
+
+```powershell
+scp -o BatchMode=yes <스크립트> <대상>:wiki-install.sh
+ssh -o BatchMode=yes <대상> "bash wiki-install.sh; rc=`$?; rm -f wiki-install.sh; exit `$rc"
+```
+
+### SSH용 5단계
+
+서버 안에서 띄우고, 확인하고, 멈추는 것을 한 스크립트로 합니다. 서버가 자기 이름을 자기 주소로 찾지 못할 수 있으므로 `--resolve`로 127.0.0.1에 붙입니다.
+
+```sh
+set -e
+export PATH="$HOME/.local/bin:$PATH"
+chmod 600 <개인 키>
+wiki rocky serve --bind 0.0.0.0:8765 --tls-cert <인증서> --tls-key <개인 키> --allowed-host <서버 주소> &
+pid=$!
+sleep 3
+curl -sS -o /dev/null -w '%{http_code}\n' -X POST --resolve <서버 주소>:8765:127.0.0.1 https://<서버 주소>:8765/mcp || true
+kill -INT "$pid"
+wait "$pid" || true
+```
+
+`401`이 나오면 됩니다. `000`이 나오면 5단계 설명대로 `--cacert <사내 인증 기관 PEM>`을 붙여 다시 확인합니다.
+
+### sudo
+
+```sh
+ssh -o BatchMode=yes <대상> 'sudo -n true && echo sudo-ok'
+```
+
+`sudo-ok`가 나오면 6단계를 같은 방식으로 스크립트 하나로 보냅니다. 서비스 파일의 `<사용자>`는 SSH 계정입니다. `sudo-ok`가 나오지 않으면(비밀번호 요구, sudo 권한 없음) 에이전트는 6단계를 실행하지 않고, 사용자가 `ssh -t <대상>`으로 접속해 직접 실행할 6단계 명령을 채워서 알려 줍니다. 6단계가 끝나면 PC에서 `curl -sS -o NUL -w "%{http_code}" -X POST https://<서버 주소>:8765/mcp`(리눅스·맥은 `-o /dev/null`)로 방화벽까지 열렸는지 확인합니다. `401`이면 됩니다. Windows `curl.exe`가 `the revocation status is unknown`으로 멈추면 사내 인증 기관이 폐기 목록을 내지 않는 것이므로 확인할 때만 `--ssl-no-revoke`를 붙입니다.
+
+### 사용자가 직접 하는 일
+
+- 모델 열쇠: 사용자가 `ssh -t <대상>`으로 접속해 `~/.config/wiki-librarian/.env`에 적습니다.
+- 토큰 발급: SSH 계정이 곧 `<사용자>`이므로 `ssh -t <대상> '~/.local/bin/wiki rocky token issue --person <이름>'`처럼 실행합니다. 토큰은 사용자 터미널에만 나옵니다.
 
 ## 1. 배포 파일 받기와 대조
 
