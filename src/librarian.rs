@@ -1202,11 +1202,7 @@ fn status(
         },
         remaining,
         if limit { "도달" } else { "미도달" },
-        match editor::status_line(c) {
-            Ok(Some(line)) => format!("\n\n{line}"),
-            Ok(None) => String::new(),
-            Err(e) => format!("\n\n편집자 상태 확인 실패: {e}"),
-        },
+        editor_line(c),
         list(held),
         list(
             failures
@@ -1229,6 +1225,14 @@ fn status(
         list(excluded)
     );
     service::write_status(c, &text)
+}
+
+pub fn editor_line(c: &Config) -> String {
+    match editor::status_line(c) {
+        Ok(Some(line)) => format!("\n\n{line}"),
+        Ok(None) => String::new(),
+        Err(e) => format!("\n\n편집자 상태 확인 실패: {e}"),
+    }
 }
 
 pub fn list(values: Vec<String>) -> String {

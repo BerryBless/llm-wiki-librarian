@@ -168,6 +168,8 @@ EOF
 wiki trial
 ```
 
+`wiki trial`은 기본 견본 76개를 견본마다 모델로 판정하므로 `claude -p`를 76번 넘게 부르고, 그만큼 구독 사용량을 씁니다. 걸리는 시간은 재 보지 않았으니 미리 사용자에게 알립니다. `"passed": true`가 나와야 합니다. `모델 실행 파일을 찾을 수 없습니다`면 4단계 설치 경로를 확인합니다. 그 밖의 오류는 출력의 `what`과 `fix`를 그대로 사용자에게 알립니다. `config.toml`에 이미 `[model]`이 있으면 새로 더하지 말고 사용자에게 알립니다.
+
 편집자 설정도 더합니다. 편집자는 매일 04:00 위키를 점검해 고칠 것을 메모로 냅니다. 처음에는 시험 운전(`dry_run = true`)이라 메모를 대기함이 아닌 편집자 상태 폴더(`~/.local/state/wiki-editor/dry-run/`)에만 씁니다. 관리자가 MCP 도구 `wiki_editor`로 결과를 보고 해제합니다. `stale_state`는 서버에서 현재 사실을 대조할 수 없어 끕니다.
 
 ```sh
@@ -185,8 +187,6 @@ wiki lint > /dev/null && echo 편집자 설정 확인
 ```
 
 다른 규칙을 끄려면 같은 꼴로 `[editor.rules.<규칙>]`에 `enabled = false`를 적습니다. 규칙 이름은 [설정 문서](../docs/config.md#editor)에 있습니다. `[editor]`가 있으면 모든 `wiki` 명령이 알림 폴더를 확인하므로, 폴더가 없으면 입구와 사서도 뜨지 않습니다.
-
-`wiki trial`은 기본 견본 76개를 견본마다 모델로 판정하므로 `claude -p`를 76번 넘게 부르고, 그만큼 구독 사용량을 씁니다. 걸리는 시간은 재 보지 않았으니 미리 사용자에게 알립니다. `"passed": true`가 나와야 합니다. `모델 실행 파일을 찾을 수 없습니다`면 4단계 설치 경로를 확인합니다. 그 밖의 오류는 출력의 `what`과 `fix`를 그대로 사용자에게 알립니다. `config.toml`에 이미 `[model]`이 있으면 새로 더하지 말고 사용자에게 알립니다.
 
 ## 5. 띄워 보기
 
@@ -331,7 +331,7 @@ sudo -u <사용자> -i wiki rocky token issue --person <관리자 이름> --admi
 
 ## 갱신
 
-1단계로 새 배포 파일을 받아 대조한 뒤(기존 설치 확인 줄은 빼고) 바꿉니다. 사서 없이 설치했으면 명령에서 `wiki-librarian`과 `wiki-editor.timer`를 뺍니다. 편집자가 도는 중(`systemctl is-active wiki-editor.service`가 `activating`)이면 끝난 뒤에 바꿉니다.
+1단계로 새 배포 파일을 받아 대조한 뒤(기존 설치 확인 줄은 빼고) 바꿉니다. 사서 없이 설치했으면 명령에서 `wiki-librarian`과 `wiki-editor.timer`를 뺍니다. 편집자 타이머를 등록하지 않은 서버(이 절차 이전에 설치한 서버 포함)도 `wiki-editor.timer`를 뺍니다. 없는 단위를 적으면 `systemctl stop`이 실패하고, 그 앞의 단위는 멈춘 채로 남습니다. 편집자가 도는 중(`systemctl is-active wiki-editor.service`가 `activating`)이면 끝난 뒤에 바꿉니다.
 
 ```sh
 install -m 755 "$tmp/wiki-linux-x86_64" ~/.local/bin/wiki

@@ -468,6 +468,34 @@ pub fn last_day(c: &Config) -> Result<Option<Day>> {
         .transpose()
 }
 
+pub fn run_lock_file(c: &Config) -> Result<fs::File> {
+    let path = c.editor.state_file.with_file_name("run.lock");
+    fs::create_dir_all(path.parent().context("편집자 상태 폴더가 없습니다")?)?;
+    fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|e| anyhow::anyhow!("회차 잠금 {} 열기 실패: {e}", path.display()))
+}
+
+pub fn idle_run(c: &Config) -> Result<fs::File> {
+    let file = run_lock_file(c)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => {
+            bail!("편집자 회차가 도는 중입니다. 회차가 끝난 뒤 다시 실행하십시오")
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn open_judgment(c: &Config, kind: &str, key: &str, value: &Value) -> bool {
+    matches!(value["result"].as_str(), Some("사용자몫" | "판정불가"))
+        && (kind == "paragraph" || c.wiki.join(key).is_file())
+}
+
 pub fn open_items(c: &Config) -> Result<Vec<Value>> {
     let state = read(&c.editor.state_file)?;
     Ok([("paragraph", &state.paragraphs), ("held", &state.held)]
@@ -475,7 +503,7 @@ pub fn open_items(c: &Config) -> Result<Vec<Value>> {
         .flat_map(|(kind, table)| {
             table
                 .iter()
-                .filter(|(_, v)| matches!(v["result"].as_str(), Some("사용자몫" | "판정불가")))
+                .filter(move |(key, v)| open_judgment(c, kind, key, v))
                 .map(move |(key, v)| {
                     json!({"kind":kind,"key":key,"rule":v["rule"],"result":v["result"],"checked":v["checked"],"note":v["note"],"path":v.get("path")})
                 })
@@ -496,8 +524,8 @@ pub fn status_line(c: &Config) -> Result<Option<String>> {
         .count();
     let owed = state
         .held
-        .values()
-        .filter(|v| v["result"] == "사용자몫")
+        .iter()
+        .filter(|(key, v)| v["result"] == "사용자몫" && open_judgment(c, "held", key, v))
         .count();
     Ok(Some(format!(
         "편집자 마지막 실행 {} · 처리 {processed}건 · 사용자 몫 {owed}건 · 실패 {}건",

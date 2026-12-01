@@ -917,6 +917,8 @@ pub fn run(cmd: &Cmd, claude_args: &[String]) -> Result<ExitCode> {
         .to_path_buf();
     fs::create_dir_all(&dir)
         .map_err(|e| anyhow::anyhow!("상태 폴더 {} 생성 실패: {e}", dir.display()))?;
+    let run = editor::run_lock_file(&c)?;
+    run.lock()?;
     let practice = c.editor.dry_run;
     let day = kst().date_naive();
     let notices = c.vault_root.join(&c.editor.notice_dir);

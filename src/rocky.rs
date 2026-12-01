@@ -626,12 +626,17 @@ fn editor_release_path(c: &Config) -> PathBuf {
     c.editor.state_file.with_file_name("release.json")
 }
 
-fn editor_tool(admin: String, r: EditorRequest) -> Result<Value> {
+fn editor_settings() -> Result<(Config, PathBuf, DocumentMut)> {
     let c = rocky_config()?;
     let path = config_path()?;
-    let mut doc = fs::read_to_string(&path)?
+    let doc = fs::read_to_string(&path)?
         .parse::<DocumentMut>()
         .map_err(|_| anyhow::anyhow!("설정 TOML 형식 오류"))?;
+    Ok((c, path, doc))
+}
+
+fn editor_tool(admin: String, r: EditorRequest) -> Result<Value> {
+    let (c, _, doc) = editor_settings()?;
     ensure!(
         doc.get("editor").is_some(),
         "이 서버에는 편집자가 설정되지 않았습니다. 설치 문서의 편집자 단계로 [editor]를 더하십시오"
@@ -674,11 +679,13 @@ fn editor_tool(admin: String, r: EditorRequest) -> Result<Value> {
             )
         }
         EditorAction::Release => {
+            let _run = editor::idle_run(&c)?;
+            let _lock = editor::lock(&c)?;
+            let (c, path, mut doc) = editor_settings()?;
             ensure!(
                 c.editor.dry_run,
                 "시험 운전이 이미 해제되어 있습니다"
             );
-            let _lock = editor::lock(&c)?;
             let record = json!({"by": admin, "at": kst().to_rfc3339()});
             doc["editor"]["dry_run"] = toml_edit::value(false);
             editor::replace(&path, doc.to_string().as_bytes())?;

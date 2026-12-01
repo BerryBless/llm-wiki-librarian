@@ -147,11 +147,16 @@ fn pulse(c: &Config) -> Result<()> {
         .split_once("\n\n## 실패\n")
         .context("현황 문서의 실패 절이 없습니다")?;
     let holds = librarian::list(librarian::held_status(c)?);
+    let before = before.trim_end_matches('\n');
+    let before = before
+        .split_once("\n\n편집자 ")
+        .map_or(before, |(base, _)| base);
     write_status(
         c,
         &format!(
-            "# 사서 현황\n\n{}\n\n{before}\n## 보류\n{holds}\n\n## 실패\n{after}",
-            heartbeat()?
+            "# 사서 현황\n\n{}\n\n{before}{}\n\n## 보류\n{holds}\n\n## 실패\n{after}",
+            heartbeat()?,
+            librarian::editor_line(c)
         ),
     )
 }
