@@ -898,7 +898,9 @@ fn applied_source(c: &Config, name: &str) -> Result<Option<String>> {
             let entry = entry?;
             let path = entry.path();
             if entry.file_type()?.is_dir() {
-                todo.push(path);
+                if entry.file_name() != "첨부" {
+                    todo.push(path);
+                }
             } else if entry.file_name() == name && path.is_file() {
                 return Ok(Some(catalog::relative(&c.wiki, &path)?));
             }
