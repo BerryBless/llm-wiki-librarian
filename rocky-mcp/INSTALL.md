@@ -4,11 +4,11 @@
 
 배포판은 젠킨스가 main에 들어온 커밋을 빌드하고 시험해 GitHub에 올립니다.
 
-이미 깔린 `wiki`나 `wiki-rocky`·`wiki-librarian` 서비스가 있으면 지우거나 덮어쓰지 않습니다. 1단계에서 멈추고, `ls -l <파일>`과 서비스 파일의 `User=` 줄로 누가 깐 것인지 사용자에게 알립니다. 한 서버의 서비스는 하나이므로, 기존 설치를 쓸지 관리자가 정리한 뒤 새로 깔지는 사용자가 정합니다.
+이미 깔린 `wiki`나 `wiki-rocky`·`wiki-librarian` 서비스가 있으면 지우거나 덮어쓰지 않습니다. 1단계에서 멈추고, `ls -l <파일>`, 서비스 파일의 `User=` 줄, `systemctl is-active wiki-rocky wiki-librarian`으로 누가 깔았고 지금 도는지 사용자에게 알립니다. 한 서버의 서비스는 하나이므로, 기존 설치를 쓸지 새로 깔지는 사용자가 정합니다. 새로 깔라고 하면 기존 서비스를 `sudo systemctl disable --now wiki-rocky wiki-librarian`으로 끄고, 1단계 확인 줄을 빼고 이어 갑니다. 기존 파일은 2·6단계가 덮어씁니다.
 
 ## 0. 사용자에게 받을 것
 
-설치를 시작하기 전에 아래 네 가지를 묻습니다. 답을 받기 전에는 해당 단계에서 멈춥니다.
+설치를 시작하기 전에 아래 항목을 묻습니다. 답을 받기 전에는 해당 단계에서 멈춥니다.
 
 | 항목 | 예 | 쓰는 단계 |
 |---|---|---|
@@ -55,7 +55,7 @@ SSH 호출은 매번 새 셸이라 변수와 현재 폴더가 이어지지 않�
 |---|---|
 | 설치 | 1단계, (필요하면) 부록, 2단계, 3단계 |
 | 사서 | 4단계 설치 줄, (사용자 로그인 뒤) 설정과 `wiki trial` |
-| 띄워 보기 | 아래 SSH용 5단계 |
+| 띄워 보기 | 5단계 |
 | 자동 시작 | 6단계 (sudo) |
 
 설치 묶음에서는 1단계 마지막 줄 대신 아래 분기를 넣어, 배포판에 MCP 입구가 없을 때만 부록이 돌게 합니다.
@@ -83,24 +83,6 @@ scp -o BatchMode=yes <스크립트> <대상>:wiki-install.sh
 ssh -o BatchMode=yes <대상> "bash wiki-install.sh; rc=`$?; rm -f wiki-install.sh; exit `$rc"
 ```
 
-### SSH용 5단계
-
-서버 안에서 띄우고, 확인하고, 멈추는 것을 한 스크립트로 합니다. 서버가 자기 이름을 자기 주소로 찾지 못할 수 있으므로 `--resolve`로 127.0.0.1에 붙입니다.
-
-```sh
-set -e
-export PATH="$HOME/.local/bin:$PATH"
-chmod 600 <개인 키>
-wiki rocky serve --bind 0.0.0.0:8765 --tls-cert <인증서> --tls-key <개인 키> --allowed-host <서버 주소> &
-pid=$!
-sleep 3
-curl -sS -o /dev/null -w '%{http_code}\n' -X POST --resolve <서버 주소>:8765:127.0.0.1 https://<서버 주소>:8765/mcp || true
-kill -INT "$pid"
-wait "$pid" || true
-```
-
-`401`이 나오면 됩니다. `000`이 나오면 5단계 설명대로 `--cacert <사내 인증 기관 PEM>`을 붙여 다시 확인합니다.
-
 ### sudo
 
 ```sh
@@ -119,7 +101,7 @@ ssh -o BatchMode=yes <대상> 'sudo -n true && echo sudo-ok'
 먼저 기존 설치를 확인하고, 최신 배포판의 리눅스 실행 파일을 빈 임시 폴더에 받아 SHA256을 대조합니다. 값이 다르면 설치하지 않고 멈춥니다. 1단계, 부록, 2단계는 `$tmp`를 함께 쓰므로 한 셸에서 이어 실행합니다.
 
 ```sh
-for f in ~/.local/bin/wiki /usr/local/bin/wiki /etc/systemd/system/wiki-rocky.service /etc/systemd/system/wiki-librarian.service; do if [ -e "$f" ]; then echo "이미 설치된 파일이 있습니다: $f"; exit 1; fi; done
+found=0; for f in ~/.local/bin/wiki /usr/local/bin/wiki /etc/systemd/system/wiki-rocky.service /etc/systemd/system/wiki-librarian.service; do if [ -e "$f" ]; then echo "이미 설치된 파일이 있습니다: $f"; found=1; fi; done; [ "$found" = 0 ] || exit 1
 base=https://github.com/BerryBless/llm-wiki-librarian/releases/latest/download
 tmp=$(mktemp -d)
 curl -fsSL -o "$tmp/wiki-linux-x86_64" "$base/wiki-linux-x86_64"
@@ -188,18 +170,21 @@ wiki trial
 
 ## 5. 띄워 보기
 
+띄우고, 확인하고, 멈추는 것을 한 스크립트로 합니다. 서버가 자기 이름을 자기 주소로 찾지 못할 수 있으므로 `--resolve`로 127.0.0.1에 붙입니다.
+
 ```sh
+set -e
+export PATH="$HOME/.local/bin:$PATH"
 chmod 600 <개인 키>
-wiki rocky serve --bind 0.0.0.0:8765 --tls-cert <인증서> --tls-key <개인 키> --allowed-host <서버 주소>
+wiki rocky serve --bind 0.0.0.0:8765 --tls-cert <인증서> --tls-key <개인 키> --allowed-host <서버 주소> &
+pid=$!
+sleep 3
+curl -sS --cacert <사내 인증 기관 PEM> -o /dev/null -w '%{http_code}\n' -X POST --resolve <서버 주소>:8765:127.0.0.1 https://<서버 주소>:8765/mcp || true
+kill -INT "$pid"
+wait "$pid" || true
 ```
 
-다른 터미널에서 확인합니다.
-
-```sh
-curl -sS -o /dev/null -w '%{http_code}\n' -X POST https://<서버 주소>:8765/mcp
-```
-
-`401`이 나오면 HTTPS와 토큰 검사가 살아 있는 것입니다. `000`과 함께 인증서 오류가 나면 서버가 아니라 이 기기가 사내 인증 기관을 믿지 않는 것이므로 `--cacert <사내 인증 기관 PEM>`을 붙여 다시 확인합니다. 확인을 마치면 띄운 서버를 Ctrl+C로 멈춥니다.
+`401`이 나오면 HTTPS와 토큰 검사가 살아 있는 것입니다. `000`과 함께 인증서 오류가 나면 인증서 파일과 사내 인증 기관 PEM이 짝이 맞는지 확인합니다. 서버가 사내 인증 기관을 이미 믿으면 `--cacert`는 빼도 됩니다.
 
 ## 6. 방화벽과 자동 시작 (sudo)
 
@@ -236,6 +221,7 @@ WantedBy=multi-user.target
 ```sh
 sudo systemctl daemon-reload
 sudo systemctl enable --now wiki-rocky
+sleep 5
 systemctl status wiki-rocky --no-pager
 ```
 
@@ -261,8 +247,11 @@ WantedBy=multi-user.target
 ```sh
 sudo systemctl daemon-reload
 sudo systemctl enable --now wiki-librarian
+sleep 5
 systemctl status wiki-librarian --no-pager
 ```
+
+`active (running)`이어야 합니다. 사서가 `모델 명령을 시작할 수 없습니다`로 거듭 다시 뜨면, SELinux가 서비스의 홈 폴더 실행 파일(`~/.local/bin/claude`) 실행을 막은 것일 수 있습니다. `sudo ausearch -m avc -ts recent`로 확인해 사용자에게 알립니다.
 
 ## 7. 토큰 나눠 주기
 
@@ -283,7 +272,7 @@ sudo -u <사용자> -i wiki rocky token issue --person <관리자 이름> --admi
 
 ## 갱신
 
-1단계로 새 배포 파일을 받아 대조한 뒤(기존 설치 확인 줄은 빼고) 바꿉니다.
+1단계로 새 배포 파일을 받아 대조한 뒤(기존 설치 확인 줄은 빼고) 바꿉니다. 사서 없이 설치했으면 명령에서 `wiki-librarian`을 뺍니다.
 
 ```sh
 install -m 755 "$tmp/wiki-linux-x86_64" ~/.local/bin/wiki
@@ -295,7 +284,7 @@ rm -r "$tmp"
 
 ## 지우기
 
-`sudo systemctl disable --now wiki-rocky wiki-librarian`으로 서비스를 멈추고 `/etc/systemd/system/wiki-rocky.service`, `/etc/systemd/system/wiki-librarian.service`, `/usr/local/bin/wiki`, `~/.local/bin/wiki`를 지웁니다. 위키 폴더와 상태 폴더는 사용자가 지우라고 할 때만 지웁니다. 부록으로 Rust를 설치했다면 `rustup self uninstall -y`로 `~/.cargo`, `~/.rustup`과 셸 설정의 PATH 줄을 지웁니다.
+사서 없이 설치했으면 아래에서 `wiki-librarian`을 뺍니다. `sudo systemctl disable --now wiki-rocky wiki-librarian`으로 서비스를 멈추고 `/etc/systemd/system/wiki-rocky.service`, `/etc/systemd/system/wiki-librarian.service`, `/usr/local/bin/wiki`, `~/.local/bin/wiki`를 지웁니다. 위키 폴더와 상태 폴더는 사용자가 지우라고 할 때만 지웁니다. 방화벽은 `sudo firewall-cmd --permanent --remove-port=8765/tcp && sudo firewall-cmd --reload`로 닫습니다. 4단계에서 Claude Code를 깔았다면 `~/.local/bin/claude`, `~/.local/share/claude`, 구독 로그인 정보가 든 `~/.claude`를 지웁니다. 부록으로 Rust를 설치했다면 `rustup self uninstall -y`로 `~/.cargo`, `~/.rustup`과 셸 설정의 PATH 줄을 지웁니다.
 
 ## 부록: 소스 빌드
 
