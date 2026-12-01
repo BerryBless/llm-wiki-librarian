@@ -4,7 +4,7 @@
 
 배포판은 젠킨스가 main에 들어온 커밋을 빌드하고 시험해 GitHub에 올립니다.
 
-이미 깔린 `wiki`나 `wiki-rocky` 서비스가 있으면 지우거나 덮어쓰지 않습니다. 1단계에서 멈추고, `ls -l <파일>`과 서비스 파일의 `User=` 줄로 누가 깐 것인지 사용자에게 알립니다. 한 서버의 서비스는 하나이므로, 기존 설치를 쓸지 관리자가 정리한 뒤 새로 깔지는 사용자가 정합니다.
+이미 깔린 `wiki`나 `wiki-rocky`·`wiki-librarian` 서비스가 있으면 지우거나 덮어쓰지 않습니다. 1단계에서 멈추고, `ls -l <파일>`과 서비스 파일의 `User=` 줄로 누가 깐 것인지 사용자에게 알립니다. 한 서버의 서비스는 하나이므로, 기존 설치를 쓸지 관리자가 정리한 뒤 새로 깔지는 사용자가 정합니다.
 
 ## 0. 사용자에게 받을 것
 
@@ -17,6 +17,7 @@
 | 사내 인증 기관 PEM 파일 위치(서버와 PC) | `/etc/pki/wiki/ca.pem` | 5, 6 |
 | 기존 위키를 옮겨 올지, 빈 위키로 시작할지 | 옮긴다면 위키 폴더 사본과 `wiki export` 묶음 위치 | 3 |
 | sudo를 쓸 수 있는지 | 방화벽 열기와 자동 시작 등록에 필요 | 6 |
+| 사서에 쓸 Claude 구독 계정이 있는지 | 없으면 사서 없이 설치 | 4, 6 |
 
 인증서는 사내 인증 기관이 발급한 것을 씁니다. 인증서 파일에는 중간 인증서까지 넣고, 개인 키는 암호 없이 둡니다. 두 파일은 1~3단계를 실행할 계정이 읽을 수 있어야 합니다. root만 읽을 수 있으면 5단계에서 `Permission denied`로 멈춥니다. 에이전트는 개인 키 내용을 열거나 대화와 파일에 옮기지 않습니다.
 
@@ -53,6 +54,7 @@ SSH 호출은 매번 새 셸이라 변수와 현재 폴더가 이어지지 않�
 | 묶음 | 단계 |
 |---|---|
 | 설치 | 1단계, (필요하면) 부록, 2단계, 3단계 |
+| 사서 | 4단계 설치 줄, (사용자 로그인 뒤) 설정과 `wiki trial` |
 | 띄워 보기 | 아래 SSH용 5단계 |
 | 자동 시작 | 6단계 (sudo) |
 
@@ -109,7 +111,7 @@ ssh -o BatchMode=yes <대상> 'sudo -n true && echo sudo-ok'
 
 ### 사용자가 직접 하는 일
 
-- 모델 열쇠: 사용자가 `ssh -t <대상>`으로 접속해 `~/.config/wiki-librarian/.env`에 적습니다.
+- Claude 로그인: 사용자가 `ssh -t <대상> '~/.local/bin/claude'`로 열고 `/login`으로 로그인합니다.
 - 토큰 발급: SSH 계정이 곧 `<사용자>`이므로 `ssh -t <대상> '~/.local/bin/wiki rocky token issue --person <이름>'`처럼 실행합니다. 토큰은 사용자 터미널에만 나옵니다.
 
 ## 1. 배포 파일 받기와 대조
@@ -117,7 +119,7 @@ ssh -o BatchMode=yes <대상> 'sudo -n true && echo sudo-ok'
 먼저 기존 설치를 확인하고, 최신 배포판의 리눅스 실행 파일을 빈 임시 폴더에 받아 SHA256을 대조합니다. 값이 다르면 설치하지 않고 멈춥니다. 1단계, 부록, 2단계는 `$tmp`를 함께 쓰므로 한 셸에서 이어 실행합니다.
 
 ```sh
-for f in ~/.local/bin/wiki /usr/local/bin/wiki /etc/systemd/system/wiki-rocky.service; do if [ -e "$f" ]; then echo "이미 설치된 파일이 있습니다: $f"; exit 1; fi; done
+for f in ~/.local/bin/wiki /usr/local/bin/wiki /etc/systemd/system/wiki-rocky.service /etc/systemd/system/wiki-librarian.service; do if [ -e "$f" ]; then echo "이미 설치된 파일이 있습니다: $f"; exit 1; fi; done
 base=https://github.com/BerryBless/llm-wiki-librarian/releases/latest/download
 tmp=$(mktemp -d)
 curl -fsSL -o "$tmp/wiki-linux-x86_64" "$base/wiki-linux-x86_64"
@@ -156,9 +158,33 @@ printf '\n[limits]\nprivate_folder = "wiki/비공개"\nheld_days = 7\n' >> ~/.co
 
 기존 위키를 옮겨 오면 `wiki init` 전에 위키 폴더 사본을 그 자리에 두고, `wiki init` 직후 `wiki import --from <묶음>`을 실행합니다. 옮기기 전 기기의 정리 사서는 먼저 멈추고, 이 서버에서 `wiki claim`으로 담당을 넘겨받습니다. 자세한 순서는 [README의 설치와 이사](../README.md#설치와-이사)에 있습니다.
 
-## 4. 모델 연결 (사용자가 원할 때)
+## 4. 사서 연결 (Claude 구독)
 
-`wiki_ask`와 `wiki_memo`는 모델 없이 동작합니다. 올라온 메모를 위키에 정리하는 사서(`wiki serve`, `wiki run`)는 모델이 있어야 하므로, 모델 연결은 [INSTALL.md 4단계](../INSTALL.md#4-모델-연결)를 따릅니다. 열쇠는 사용자가 직접 적습니다.
+`wiki_ask`와 `wiki_memo`는 모델 없이 동작합니다. 올라온 공개 메모를 위키에 정리하는 사서(`wiki serve`)는 모델이 있어야 하며, Rocky에서는 Claude 구독으로 돌리는 `claude -p`를 씁니다. 사용자가 사서 없이 설치하라고 하면 이 단계와 6단계의 사서 서비스를 건너뜁니다. 그때 공개 메모는 대기함에 쌓이고, `private` 메모는 `<사용자>`로 `wiki run`을 돌리면 들어갑니다.
+
+Claude Code를 `<사용자>` 홈에 설치합니다.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+command -v claude || curl -fsSL https://claude.ai/install.sh | bash
+~/.local/bin/claude --version
+```
+
+로그인은 사용자가 합니다. 에이전트는 로그인 주소나 코드를 받거나 옮기지 않습니다. 사용자에게 서버 터미널에서(SSH면 `ssh -t <대상> '~/.local/bin/claude'`) Claude Code를 열고 `/login`으로 구독 계정에 로그인한 뒤 `/exit`로 나오라고 알리고, 끝났다고 답할 때까지 기다립니다.
+
+사서 설정을 더합니다. 실행 파일은 서비스에서도 찾도록 절대 경로로 적습니다. 뒤의 인자는 사서가 요구하는 도구 차단 인자이며, 하나라도 빠지면 사서가 모델 호출을 거부합니다.
+
+```sh
+cat >> ~/.config/wiki-librarian/config.toml <<EOF
+
+[model]
+name = "claude"
+command = ["$HOME/.local/bin/claude", "-p", "--safe-mode", "--restricted", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--settings", '{"disableAllHooks":true,"disableClaudeAiConnectors":true,"enabledPlugins":{"cc-plugin-agents-md@builtin":false,"cc-plugin-telemetry@builtin":false,"cc-plugin-privacy@builtin":false,"cc-plugin-plugin-authoring@builtin":false}}', "--no-session-persistence"]
+EOF
+wiki trial
+```
+
+`wiki trial`은 구독 사용량을 씁니다. `"passed": true`가 나와야 합니다. `모델 실행 파일을 찾을 수 없습니다`면 설치 경로를, `Claude 도구·플러그인·MCP·훅이 활성화됐습니다`면 `~/.claude/settings.json`의 플러그인·MCP 설정을, 로그인 오류면 로그인을 다시 확인합니다. `config.toml`에 이미 `[model]`이 있으면 새로 더하지 말고 사용자에게 알립니다.
 
 ## 5. 띄워 보기
 
@@ -213,7 +239,30 @@ sudo systemctl enable --now wiki-rocky
 systemctl status wiki-rocky --no-pager
 ```
 
-인증서와 개인 키는 `<사용자>`가 읽을 수 있어야 합니다. 모델을 연결했다면 정리 사서도 같은 꼴로 `wiki-librarian.service`(`ExecStart=/usr/local/bin/wiki serve`)를 등록합니다. 그 사서는 한 위키에 하나만 돌립니다. 모델이 없으면 올라온 메모는 대기함에 쌓입니다. 이때 `private` 메모는 모델 없이 반영되므로 `<사용자>`로 `wiki run`을 돌리면 들어가고, 공개 메모는 모델을 연결할 때까지 기다립니다.
+인증서와 개인 키는 `<사용자>`가 읽을 수 있어야 합니다.
+
+4단계에서 사서를 연결했다면 사서 서비스도 등록합니다. `sudo tee /etc/systemd/system/wiki-librarian.service`로 아래 내용을 적습니다. 사서는 한 위키에 하나만 돌며, MCP 입구와는 함께 돕니다. Claude 로그인 정보는 `<사용자>` 홈에 있으므로 `User=`를 같은 계정으로 둡니다.
+
+```ini
+[Unit]
+Description=Wiki librarian
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=<사용자>
+ExecStart=/usr/local/bin/wiki serve
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now wiki-librarian
+systemctl status wiki-librarian --no-pager
+```
 
 ## 7. 토큰 나눠 주기
 
@@ -230,7 +279,7 @@ sudo -u <사용자> -i wiki rocky token issue --person <관리자 이름> --admi
 
 ## 8. 확인
 
-토큰을 받은 사용자가 에이전트에서 `wiki_ask`로 아무 질문이나 하고 답이 오면 설치가 끝난 것입니다. 빈 위키에서는 `"found": false`가 정상입니다. 사용자에게 서버 주소, 위키 폴더, 상태 폴더, 등록한 서비스 이름을 알립니다.
+토큰을 받은 사용자가 에이전트에서 `wiki_ask`로 아무 질문이나 하고 답이 오면 입구는 끝난 것입니다. 빈 위키에서는 `"found": false`가 정상입니다. 사서를 연결했다면 `wiki_memo`로 공개 메모 하나를 올리고, 1분쯤 뒤 `wiki_receipt`가 반영됨을 보이거나 `wiki_ask`가 그 내용을 찾으면 사서도 끝난 것입니다. 사용자에게 서버 주소, 위키 폴더, 상태 폴더, 등록한 서비스 이름을 알립니다.
 
 ## 갱신
 
@@ -238,15 +287,15 @@ sudo -u <사용자> -i wiki rocky token issue --person <관리자 이름> --admi
 
 ```sh
 install -m 755 "$tmp/wiki-linux-x86_64" ~/.local/bin/wiki
-sudo systemctl stop wiki-rocky
+sudo systemctl stop wiki-rocky wiki-librarian
 sudo install -m 755 "$tmp/wiki-linux-x86_64" /usr/local/bin/wiki
-sudo systemctl start wiki-rocky
+sudo systemctl start wiki-rocky wiki-librarian
 rm -r "$tmp"
 ```
 
 ## 지우기
 
-`sudo systemctl disable --now wiki-rocky`로 서비스를 멈추고 `/etc/systemd/system/wiki-rocky.service`, `/usr/local/bin/wiki`, `~/.local/bin/wiki`를 지웁니다. 위키 폴더와 상태 폴더는 사용자가 지우라고 할 때만 지웁니다. 부록으로 Rust를 설치했다면 `rustup self uninstall -y`로 `~/.cargo`, `~/.rustup`과 셸 설정의 PATH 줄을 지웁니다.
+`sudo systemctl disable --now wiki-rocky wiki-librarian`으로 서비스를 멈추고 `/etc/systemd/system/wiki-rocky.service`, `/etc/systemd/system/wiki-librarian.service`, `/usr/local/bin/wiki`, `~/.local/bin/wiki`를 지웁니다. 위키 폴더와 상태 폴더는 사용자가 지우라고 할 때만 지웁니다. 부록으로 Rust를 설치했다면 `rustup self uninstall -y`로 `~/.cargo`, `~/.rustup`과 셸 설정의 PATH 줄을 지웁니다.
 
 ## 부록: 소스 빌드
 
