@@ -36,6 +36,18 @@ pub enum Action {
             help = "받을 브라우저 Origin(예: https://wiki.example:443). 없으면 Origin이 있는 요청을 모두 거부합니다"
         )]
         allowed_origins: Vec<String>,
+        #[arg(
+            long = "tls-cert",
+            requires = "tls_key",
+            help = "HTTPS 인증서 PEM 파일(중간 인증서 포함). --tls-key와 함께 적습니다"
+        )]
+        tls_cert: Option<PathBuf>,
+        #[arg(
+            long = "tls-key",
+            requires = "tls_cert",
+            help = "HTTPS 개인 키 PEM 파일"
+        )]
+        tls_key: Option<PathBuf>,
     },
     #[command(about = "개인 토큰을 발급하거나 끊거나 목록을 봅니다")]
     Token {
@@ -94,7 +106,15 @@ pub fn command(c: &Config, action: Action) -> Result<Value> {
             bind,
             allowed_hosts,
             allowed_origins,
-        } => serve(&c.state, &bind, allowed_hosts, allowed_origins),
+            tls_cert,
+            tls_key,
+        } => serve(
+            &c.state,
+            &bind,
+            allowed_hosts,
+            allowed_origins,
+            tls_cert.zip(tls_key),
+        ),
         Action::Token { action } => token(&c.state, action),
     }
 }
@@ -951,6 +971,7 @@ fn serve(
     bind: &str,
     allowed_hosts: Vec<String>,
     allowed_origins: Vec<String>,
+    tls: Option<(PathBuf, PathBuf)>,
 ) -> Result<Value> {
     let state = state.to_path_buf();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1003,12 +1024,39 @@ fn serve(
             )
         })?;
         let address = listener.local_addr()?;
-        eprintln!("{}", json!({"listening": format!("http://{address}/mcp")}));
-        axum::serve(listener, router)
-            .with_graceful_shutdown(async {
-                let _ = tokio::signal::ctrl_c().await;
-            })
-            .await?;
+        let shutdown = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        match tls {
+            None => {
+                eprintln!("{}", json!({"listening": format!("http://{address}/mcp")}));
+                axum::serve(listener, router)
+                    .with_graceful_shutdown(shutdown)
+                    .await?;
+            }
+            Some((cert, key)) => {
+                let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert, &key)
+                    .await
+                    .map_err(|e| {
+                        remedy::advised(
+                            format!("HTTPS 인증서나 개인 키를 읽을 수 없습니다: {e}"),
+                            Fix::Usage,
+                            Some("--tls-cert에는 PEM 인증서, --tls-key에는 짝이 맞는 PEM 개인 키 파일을 지정하십시오".into()),
+                        )
+                    })?;
+                eprintln!("{}", json!({"listening": format!("https://{address}/mcp")}));
+                let handle = axum_server::Handle::new();
+                let stopper = handle.clone();
+                tokio::spawn(async move {
+                    shutdown.await;
+                    stopper.graceful_shutdown(None);
+                });
+                axum_server::tls_rustls::from_tcp_rustls(listener.into_std()?, config)?
+                    .handle(handle)
+                    .serve(router.into_make_service())
+                    .await?;
+            }
+        }
         Ok(json!({"stopped": true, "address": address.to_string()}))
     })
 }
