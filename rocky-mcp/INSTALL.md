@@ -1,8 +1,8 @@
 # 서버로 설치해줘
 
-에이전트가 `rocky-mcp` 브랜치 주소와 함께 "설치해줘"를 받았을 때 따르는 절차입니다. 결과는 사내 리눅스 서버(Rocky Linux 9 x86-64 기준)에서 HTTPS로 도는 위키 MCP 입구입니다. PC 한 대에 개인 위키를 까는 절차는 저장소 맨 위의 [INSTALL.md](../INSTALL.md)입니다.
+에이전트가 이 저장소 주소와 함께 "설치해줘"를 받았을 때 따르는 절차입니다. 결과는 사내 리눅스 서버(Rocky Linux 9 x86-64 기준)에서 HTTPS로 도는 위키 MCP 입구입니다. 사용자가 PC에 개인 위키를 깔아 달라고 하면 저장소 맨 위의 [INSTALL.md](../INSTALL.md)를 따릅니다.
 
-이 브랜치에는 배포판이 없으므로 서버에서 소스를 빌드합니다.
+배포판은 젠킨스가 main에 들어온 커밋을 빌드하고 시험해 GitHub에 올립니다.
 
 이미 깔린 `wiki`나 `wiki-rocky` 서비스가 있으면 지우거나 덮어쓰지 않습니다. 2단계에서 멈추고 사용자에게 알립니다.
 
@@ -19,27 +19,31 @@
 
 인증서는 사내 인증 기관이 발급한 것을 씁니다. 인증서 파일에는 중간 인증서까지 넣고, 개인 키는 암호 없이 둡니다. 두 파일은 1~3단계를 실행할 계정이 읽을 수 있어야 합니다. root만 읽을 수 있으면 5단계에서 `Permission denied`로 멈춥니다. 에이전트는 개인 키 내용을 열거나 대화와 파일에 옮기지 않습니다.
 
-## 1. 빌드 도구
+## 1. 배포 파일 받기와 대조
 
-```sh
-command -v git && command -v cc || { echo 'git이나 cc가 없습니다'; exit 1; }
-command -v cargo || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
-. "$HOME/.cargo/env"
-```
-
-`git`이나 `cc`가 없으면 멈추고, 관리자에게 `sudo dnf install -y git gcc`를 부탁하라고 사용자에게 알립니다. Rust는 사용자 홈(`~/.cargo`)에만 설치되며 sudo가 필요 없습니다.
-
-## 2. 받아서 빌드하고 놓기
+먼저 기존 설치를 확인하고, 최신 배포판의 리눅스 실행 파일을 빈 임시 폴더에 받아 SHA256을 대조합니다. 값이 다르면 설치하지 않고 멈춥니다.
 
 ```sh
 for f in ~/.local/bin/wiki /usr/local/bin/wiki /etc/systemd/system/wiki-rocky.service; do [ -e "$f" ] && { echo "이미 설치된 파일이 있습니다: $f"; exit 1; }; done
-git clone --branch rocky-mcp --depth 1 https://github.com/BerryBless/llm-wiki-librarian ~/src/llm-wiki-librarian
-cd ~/src/llm-wiki-librarian && cargo build --release --locked
-install -D -m 755 target/release/wiki ~/.local/bin/wiki
-~/.local/bin/wiki rocky serve --help
+base=https://github.com/BerryBless/llm-wiki-librarian/releases/latest/download
+tmp=$(mktemp -d)
+curl -fsSL -o "$tmp/wiki-linux-x86_64" "$base/wiki-linux-x86_64"
+curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"
+(cd "$tmp" && sha256sum -c --ignore-missing SHA256SUMS)
+chmod 755 "$tmp/wiki-linux-x86_64"
+"$tmp/wiki-linux-x86_64" rocky serve --help
 ```
 
-마지막 명령이 `--tls-cert`, `--allowed-host`를 보여 주면 맞는 판입니다. `~/.local/bin`이 PATH에 없으면 `~/.bashrc`에 더합니다.
+배포 파일은 정적 빌드라 glibc 판에 상관없이 돕니다. 마지막 명령이 `--tls-cert`, `--allowed-host`를 보여 주면 2단계로 갑니다. 보여 주지 않으면 MCP 입구가 들어가기 전 배포판이므로 [부록의 소스 빌드](#부록-소스-빌드)로 실행 파일을 만듭니다.
+
+## 2. 실행 파일 놓기
+
+```sh
+install -D -m 755 "$tmp/wiki-linux-x86_64" ~/.local/bin/wiki
+rm -r "$tmp"
+```
+
+`~/.local/bin`이 PATH에 없으면 `~/.bashrc`에 더합니다.
 
 ## 3. 위키 만들기
 
@@ -133,14 +137,31 @@ sudo -u <사용자> -i wiki rocky token issue --person <관리자 이름> --admi
 
 ## 갱신
 
+1단계로 새 배포 파일을 받아 대조한 뒤(기존 설치 확인 줄은 빼고) 바꿉니다.
+
 ```sh
-cd ~/src/llm-wiki-librarian && git pull --ff-only && cargo build --release --locked
-install -m 755 target/release/wiki ~/.local/bin/wiki
+install -m 755 "$tmp/wiki-linux-x86_64" ~/.local/bin/wiki
 sudo systemctl stop wiki-rocky
-sudo install -m 755 target/release/wiki /usr/local/bin/wiki
+sudo install -m 755 "$tmp/wiki-linux-x86_64" /usr/local/bin/wiki
 sudo systemctl start wiki-rocky
+rm -r "$tmp"
 ```
 
 ## 지우기
 
 `sudo systemctl disable --now wiki-rocky`로 서비스를 멈추고 `/etc/systemd/system/wiki-rocky.service`, `/usr/local/bin/wiki`, `~/.local/bin/wiki`를 지웁니다. 위키 폴더와 상태 폴더는 사용자가 지우라고 할 때만 지웁니다.
+
+## 부록: 소스 빌드
+
+배포판에 MCP 입구가 없을 때만 씁니다.
+
+```sh
+command -v git && command -v cc || { echo 'git이나 cc가 없습니다'; exit 1; }
+command -v cargo || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+. "$HOME/.cargo/env"
+git clone --depth 1 https://github.com/BerryBless/llm-wiki-librarian ~/src/llm-wiki-librarian
+cd ~/src/llm-wiki-librarian && cargo build --release --locked
+cp target/release/wiki "$tmp/wiki-linux-x86_64"
+```
+
+`git`이나 `cc`가 없으면 멈추고, 관리자에게 `sudo dnf install -y git gcc`를 부탁하라고 사용자에게 알립니다. Rust는 사용자 홈(`~/.cargo`)에만 설치되며 sudo가 필요 없습니다. 이 빌드는 서버의 glibc에 묶입니다. 그다음 2단계로 갑니다.
