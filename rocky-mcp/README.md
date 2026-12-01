@@ -154,6 +154,23 @@ wiki rocky token list
 7. `private` 메모가 모델 호출 기록과 원격 백업 목록에 없다.
 8. 질문 글이 서버 기록·DB 어디에도 없다.
 
+## 편집자 (설계, 2026-12-01)
+
+사용자와 정한 Rocky 편집자 설계다. 아직 구현하지 않았다. 편집자는 매일 위키를 점검해 고칠 것을 `wiki memo --editor`로 내고, 위키에 반영하는 것은 상주 사서다.
+
+| 항목 | 결정 |
+|---|---|
+| 규칙 | 켬: `broken_link`, `duplicate_title`, `missing_footer`, `cleanup_proposal`, `duplicate_hold`, `contradiction`. 끔: `large_document`, `stale_state`(서버에서 현재 사실을 대조할 수 없음) |
+| 실행 | 매일 04:00 `wiki-editor.timer` → `wiki-editor.service`(`wiki editor-run`). 사서와 같은 서비스 계정, 같은 Claude 구독 `claude -p`. 허용 명령은 `editor-guard`가 판정 |
+| 시험 운전 | 처음 7일 `dry_run`. 메모는 시험 폴더에만. 관리자가 `wiki_editor`로 결과를 보고 해제하며, 해제한 사람·시각을 남긴다 |
+| 관리자 도구 `wiki_editor` | 오늘 요약, 사용자 몫·판정불가 목록, 실패, 버림 기록, 시험 운전 해제. 반영은 `wiki_memo`의 `replaces`·`retracts` |
+| 현황 | `사서 현황.md`에 "편집자 마지막 실행 · 처리 n건 · 사용자 몫 m건" 한 줄 |
+| 하루 상한 | 철회 10문단, 깨진 링크 10, 중복 제목 5, 빠진 날짜·원자료 10, 중복 보류 5, 모순 5, 정리 제안 무제한 |
+| 모델에 보내지 않는 것 | 비공개 폴더, 비공개 보류, `never_send` 문서, 비밀 값 파일 |
+| 실패 | 다시 시도하지 않고 다음 날 04:00. 회차는 55분(`CLAUDE_TIMEOUT`)까지이고, 끊겨도 낸 메모는 남는다 |
+| 설치 | "설치해줘"에서 구독 사서를 설치하면 편집자도 시험 운전으로 설치한다. 사서가 없으면 편집자도 없다 |
+| 출처 표시 | 편집자가 고친 문단은 "편집자 · 규칙 이름"으로 보인다(현재 표시는 구현 때 확인) |
+
 ## 구현 상태
 
 - 언어와 라이브러리: Rust, 공식 MCP SDK `rmcp` 3.12(Streamable HTTP, 상태 없는 JSON 응답), `axum` 0.8.
