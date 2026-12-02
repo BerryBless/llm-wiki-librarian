@@ -115,6 +115,7 @@ pub fn render(
     mark: NewMark<'_>,
     date: &str,
     origin: &str,
+    editor: Option<&str>,
     body: &str,
     source: &str,
     path: &str,
@@ -134,10 +135,16 @@ pub fn render(
         ..Default::default()
     });
     let up = "../".repeat(path.matches('/').count());
-    let label = if origin == "external" {
-        " · 외부 AI, 미검증"
-    } else {
-        ""
+    let label = match (origin, editor) {
+        ("external", _) => " · 외부 AI, 미검증".to_owned(),
+        (_, Some(rule)) => {
+            let name = crate::lint::RULES
+                .iter()
+                .find(|(r, _)| *r == rule)
+                .map_or(rule, |(_, label)| label);
+            format!(" · 편집자 · {name}")
+        }
+        _ => String::new(),
     };
     let note = summary
         .map(|s| format!("\n충돌 요약 · {s}"))

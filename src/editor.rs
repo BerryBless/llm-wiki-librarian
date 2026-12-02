@@ -313,6 +313,13 @@ pub fn record(
 }
 
 pub fn held_for_rule(c: &Config, name: &str, rule: &str) -> Result<Value> {
+    ensure!(
+        read(&c.editor.state_file)?
+            .held
+            .get(&format!("inbox/보류/{name}"))
+            .is_none_or(|v| v["result"] != "버림"),
+        "사용자가 버림으로 판정한 보류입니다. 이 보류는 건너뛰십시오"
+    );
     let item = catalog::held(c, Some(name))?;
     ensure!(
         item["reason"]

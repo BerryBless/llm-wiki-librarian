@@ -608,6 +608,7 @@ fn text_of<'a>(item: &'a Value, key: &str) -> &'a str {
 pub fn pending_lines(
     after: Option<&editor::State>,
     owed: Option<&[Value]>,
+    board: bool,
     held: &[Value],
 ) -> Vec<String> {
     let empty = BTreeMap::new();
@@ -663,7 +664,7 @@ pub fn pending_lines(
             "  → 로컬 세션에서 \"위키 판정: {name} 반영\" 또는 \"위키 판정: {name} 버림\""
         ));
     }
-    if owed.is_none() {
+    if board && owed.is_none() {
         lines.push("- 보고판 미확인".into());
     }
     if lines.is_empty() {
@@ -1097,7 +1098,7 @@ pub fn run(cmd: &Cmd, claude_args: &[String]) -> Result<ExitCode> {
             text_of(item, "result") == "사용자몫" && text_of(item, "checked").starts_with(&today)
         })
     });
-    let pending = pending_lines(after.as_ref(), owed.as_deref(), &held);
+    let pending = pending_lines(after.as_ref(), owed.as_deref(), c.report.is_some(), &held);
     let draft = dir.join("summary-draft.md");
     let draft_text = path_text(&draft)?;
     loop {

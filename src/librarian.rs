@@ -892,6 +892,10 @@ fn process(c: &Config, p: &Path, sig: &service::Signature, r: &mut Round) -> Res
         },
         date,
         memo.origin(),
+        memo.header()
+            .filter(|m| m.host == "wiki-editor")
+            .and_then(|m| m.evidence.split_once(": "))
+            .map(|(rule, _)| rule),
         body,
         raw,
         &target,
