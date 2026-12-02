@@ -895,7 +895,8 @@ fn process(c: &Config, p: &Path, sig: &service::Signature, r: &mut Round) -> Res
         memo.header()
             .filter(|m| m.host == "wiki-editor")
             .and_then(|m| m.evidence.split_once(": "))
-            .map(|(rule, _)| rule),
+            .map(|(rule, _)| rule)
+            .filter(|rule| c.editor.rules.contains_key(*rule)),
         body,
         raw,
         &target,

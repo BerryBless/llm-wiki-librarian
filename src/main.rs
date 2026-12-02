@@ -1104,6 +1104,7 @@ fn save_memo(c: &Config, mut m: Memo, body: &str, attach: &[PathBuf], dry: bool)
         );
         m.evidence = format!("{rule}: {}", m.evidence);
         if let Some(name) = &m.held {
+            editor::refuse_discarded(c, name)?;
             let item = editor::held_for_rule(c, name, rule)?;
             if rule == "duplicate_hold" {
                 let allowed = lint::duplicate_targets(item["reason"].as_str().unwrap_or_default());
