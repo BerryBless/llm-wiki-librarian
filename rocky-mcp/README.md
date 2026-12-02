@@ -169,7 +169,7 @@ wiki rocky token list
 | 하루 상한 | 철회 10문단, 깨진 링크 10, 중복 제목 5, 빠진 날짜·원자료 10, 중복 보류 5, 모순 5, 정리 제안 무제한 |
 | 모델에 보내지 않는 것 | 비공개 폴더, 비공개 보류, `never_send` 문서, 비밀 값 파일 |
 | 실패 | 다시 시도하지 않고 다음 날 04:00. 회차는 55분(`CLAUDE_TIMEOUT`)까지이고, 끊겨도 낸 메모는 남는다 |
-| 설치 | "설치해줘"에서 구독 사서를 설치하면 편집자도 시험 운전으로 설치한다. 사서가 없으면 편집자도 없다 |
+| 설치 | "사서 설치해줘"(그냥 "설치해줘"의 뒷부분)가 사서와 함께 편집자를 시험 운전으로 설치한다. "위키만 설치해줘"에는 사서도 편집자도 없다 |
 | 출처 표시 | 편집자가 고친 문단은 "편집자 · 규칙 이름"으로 보인다. 아직 없다: 지금 꼬리줄은 날짜와 원자료 링크뿐이고, 편집자 메모라는 것은 원자료 파일 이름의 `wiki-editor`로만 드러난다 |
 
 `wiki_editor` 사용법(관리자 토큰만):
@@ -182,7 +182,7 @@ wiki rocky token list
 
 - 서버에 `[editor]`가 없으면 `wiki_editor`는 "편집자가 설정되지 않았습니다"로 거부한다.
 - `사서 현황.md`의 "대기 n건" 아래에 "편집자 마지막 실행 날짜 · 처리 n건 · 사용자 몫 m건 · 실패 k건"이 나온다. 하루 요약이 하나라도 생긴 뒤부터 나온다. 처리는 그날 상태에 기록된 판정 수, 사용자 몫은 지금 `사용자몫`인 보류 수, 실패는 그날 요약의 `## 실패` 줄 수다.
-- 서버 설치는 [INSTALL.md](INSTALL.md) 3·4·6단계(볼트 폴더, `[editor]`, `wiki-editor.service`·`wiki-editor.timer`)다.
+- 서버 설치는 [INSTALL.md](INSTALL.md)의 위키 설치 3단계(볼트 폴더)와 "사서 설치" 절(`[editor]`, `wiki-editor.service`·`wiki-editor.timer`)이다.
 
 ## 구현 상태
 
@@ -194,7 +194,7 @@ wiki rocky token list
 - `Origin` 머리글이 있는 요청(브라우저)은 `--allowed-origin <scheme://주소:포트>`로 적은 것만 받고, 적지 않으면 모두 HTTP 403이다(2026-12-01). 포트는 꼭 적는다. 포트 없는 값이나 꼴이 틀린 `--allowed-host`·`--allowed-origin` 값은 띄울 때 거부한다. 에이전트(Claude Code, Codex)는 `Origin`을 보내지 않으므로 영향이 없다. 토큰이 없으면 이 검사보다 먼저 401이다.
 - 된 것: `wiki_ask`(엄격 기준, `similar`, `coverage`, 동의어 표), 관리자 토큰과 관리자 도구 4개(`wiki_disable`, `wiki_enable`, `wiki_proposals`, `wiki_conflicts`), `wiki_memo`(근거 종류·올린 사람·첨부 1MB), `wiki_receipt`(본인 것만), 토큰 발급·끊기·목록, 토큰 없음·틀림·끊김 401, 사람별 사용 기록.
 - `private` 메모는 설정 `[limits] private_folder`가 있어야 받는다.
-- 서버 사서: 설치 절차 4·6단계가 서비스 계정 홈의 Claude Code를 `claude -p` 명령 모델로 연결하고 `wiki-librarian.service`(`wiki serve`)를 입구와 함께 띄운다(2026-12-01). 로그인은 사용자가 한다. WSL에서 가짜 `claude`로 공개 메모가 6초 안에 반영되는 것과 서비스가 계정 HOME으로 `claude`를 부르는 것을 확인했다. 실제 로그인·실제 판정 품질·Rocky SELinux는 확인하지 않았다.
+- 서버 사서: 설치 절차의 "사서 설치" 절이 서비스 계정 홈의 Claude Code를 `claude -p` 명령 모델로 연결하고 `wiki-librarian.service`(`wiki serve`)를 입구와 함께 띄운다(2026-12-01). 로그인은 사용자가 한다. WSL에서 가짜 `claude`로 공개 메모가 6초 안에 반영되는 것과 서비스가 계정 HOME으로 `claude`를 부르는 것을 확인했다. 실제 로그인·실제 판정 품질·Rocky SELinux는 확인하지 않았다.
 - 배포: GitHub main을 젠킨스가 빌드해 배포판으로 올린다(`Jenkinsfile`).
 - 편집자: 관리자 도구 `wiki_editor`, `사서 현황.md` 편집자 줄, 서버 설치 절차(2026-12-01). WSL에서 가짜 `claude`로 설치 절차를 따라(구현자 실연은 TLS 없이 http, 독립 검증은 시험 인증서로 HTTPS) 시험 운전 메모가 시험 폴더에만 생기는 것, 보기·버림·해제, 해제 뒤 메모가 대기함을 거쳐 반영되는 것, 동료 토큰 거부, 가드 판정(허용 1, 거부 2)을 확인했다. 실제 Claude로 도는 편집자 회차는 확인하지 않았다.
 - 안 된 것: 찾기 결과의 `evidence_kind`·`author`, 근거 위치 존재 확인, 편집자 출처 표시, 클라우드 AI 입구.
