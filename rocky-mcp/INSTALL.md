@@ -365,7 +365,7 @@ systemctl list-timers wiki-editor.timer --no-pager
 
 ## 갱신
 
-1단계로 새 배포 파일을 받아 대조한 뒤(기존 설치 확인 줄은 빼고) 바꿉니다. 서버에 등록된 서비스만 골라 멈추고 다시 켜므로, 위키만 설치한 서버와 사서까지 설치한 서버에 같은 명령을 씁니다. 편집자가 도는 중(`systemctl is-active wiki-editor.service`가 `activating`)이면 끝난 뒤에 바꿉니다.
+1단계로 새 배포 파일을 받아 대조한 뒤(기존 설치 확인 줄은 빼고) 바꿉니다. 설치 때처럼 1단계 마지막 줄 대신 [명령 보내는 법](#명령-보내는-법)의 분기를 넣어, 배포판에 MCP 입구가 없으면 부록의 소스 빌드로 만든 파일로 바꿉니다. 이 분기를 빼면 MCP 입구가 없는 옛 배포판이 깔려 서비스가 뜨지 않습니다. 서버에 등록된 서비스만 골라 멈추고 다시 켜므로, 위키만 설치한 서버와 사서까지 설치한 서버에 같은 명령을 씁니다. 편집자가 도는 중(`systemctl is-active wiki-editor.service`가 `activating`)이면 끝난 뒤에 바꿉니다.
 
 ```sh
 units=$(for u in wiki-rocky.service wiki-librarian.service wiki-editor.timer; do [ -e "/etc/systemd/system/$u" ] && echo "$u"; done)
