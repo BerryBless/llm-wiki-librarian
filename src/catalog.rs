@@ -677,6 +677,7 @@ pub fn ask(
             search::strong_match(q, s.synonyms),
             search::any_term(&query),
         ],
+        None if search::is_paragraph_id(q.trim()) => vec![q.trim().to_owned()],
         None => vec![search::any_term(&query)],
     };
     let docs = Documents::search(&db, c, &queries, history && !answer, pool)?;

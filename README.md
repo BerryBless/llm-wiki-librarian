@@ -120,13 +120,14 @@ wiki memo --title "정정" --evidence "사용자 확인" --body "앞 메모는 �
 wiki ask "wiki-maintainer는 어느 호스트에서 돌고 있나?"
 wiki ask "우분투 빌드" --history --limit 3
 wiki ask "우분투 빌드" --answer
+wiki ask p-1234abcd
 ```
 
 ```json
 {"found":true,"paragraphs":[{"id":"p-1234","path":"wiki/빌드.md","heading":"우분투","date":"2026-11-25","body":"우분투 빌드가 끝났습니다.","sources":["raw/2026-11-25/확인.md"],"origin":"internal","status":"current","replaced_by":null}]}
 ```
 
-기본 검색은 모델 호출 없이 현재 문단을 최대 5개 반환합니다. 번호가 없는 기존 문단도 검색됩니다. `--history`는 대체된 문단과 대체 번호를 함께 보여 줍니다. `never_send`에 해당하는 문서는 경로와 제목만 표시합니다. `--answer`는 모델이 출처를 붙여 답합니다. 서술이 어긋나면 가장 최근 날짜의 내용을 답하고 이전 서술이 있었음을 밝힙니다. 찾은 문단이 없으면 `found:false`입니다.
+기본 검색은 모델 호출 없이 현재 문단을 최대 5개 반환합니다. 번호가 없는 기존 문단도 검색됩니다. `--history`는 대체된 문단과 대체 번호를 함께 보여 줍니다. 질문이 문단 번호(`p-` 뒤 16진수) 하나면 검색 대신 그 문단을 돌려줍니다. 대체된 번호면 현재 문단을, `--history`를 붙이면 옛 문단까지 함께 보여 줍니다. 이 동작은 PC의 `wiki ask`에만 있고 MCP `wiki_ask`에는 없습니다. `never_send`에 해당하는 문서는 경로와 제목만 표시합니다. `--answer`는 모델이 출처를 붙여 답합니다. 서술이 어긋나면 가장 최근 날짜의 내용을 답하고 이전 서술이 있었음을 밝힙니다. 찾은 문단이 없으면 `found:false`입니다.
 
 보호 문서만 찾으면 다음처럼 경로와 문서 제목을 반환합니다. 첫 제목(`# 제목`)이 없으면 파일 이름을 사용합니다.
 

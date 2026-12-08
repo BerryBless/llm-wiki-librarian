@@ -78,6 +78,10 @@ pub fn strong_match(q: &str, synonyms: &[BTreeSet<String>]) -> String {
     pairs.join(" OR ")
 }
 
+pub fn is_paragraph_id(q: &str) -> bool {
+    q.starts_with("p-") && q.len() > 2 && q[2..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 pub fn any_term(q: &str) -> String {
     terms(q)
         .iter()
@@ -578,9 +582,16 @@ pub fn lookup(
         return Ok(vec![]);
     }
     let scope = c.scope.as_ref().map(|s| format!("{s}/"));
-    let mut stmt=db.prepare("SELECT p.record FROM search JOIN paragraphs p ON p.rowid=search.rowid JOIN files f ON f.id=p.file
+    let mut stmt = if is_paragraph_id(query) {
+        db.prepare(
+            "SELECT p.record FROM paragraphs p JOIN files f ON f.id=p.file
+        WHERE p.id=?1 AND (?2 IS NULL OR substr(path,1,length(?2))=?2)",
+        )?
+    } else {
+        db.prepare("SELECT p.record FROM search JOIN paragraphs p ON p.rowid=search.rowid JOIN files f ON f.id=p.file
         WHERE search MATCH ?1 AND (?2 IS NULL OR substr(path,1,length(?2))=?2)
-        ORDER BY bm25(search,3,3,1),p.rowid DESC")?;
+        ORDER BY bm25(search,3,3,1),p.rowid DESC")?
+    };
     let mut rows = stmt.query(params![query, scope])?;
     let mut found = Vec::new();
     let mut seen = BTreeSet::new();

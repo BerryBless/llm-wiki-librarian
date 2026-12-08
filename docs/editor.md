@@ -7,7 +7,7 @@
 쓸 수 있는 도구는 Read, Glob, Grep, Bash다. Bash에서는 아래 명령을 한 번에 하나씩 실행한다. 경로와 본문은 하나의 인자로 인용한다. 파일 조회·검색은 공개 문서와 공개 원자료의 구체적인 경로로 범위를 좁힌다.
 
 - `ls 경로`, `cat 파일`, `grep -n -e 패턴 파일`, `git log --oneline -5`, `systemctl --user status 서비스`
-- `wiki ask [--history] [--limit 수] 질문`, `wiki lint`, `wiki held [파일이름]`
+- `wiki ask [--history] [--limit 수] 질문`(질문이 문단 번호 하나면 그 문단 본문), `wiki lint`, `wiki held [파일이름]`
 - `wiki memo --editor 규칙 --title 제목 --evidence 근거 --body 본문`에 `--topic`, `--replaces`, `--retracts` 중 필요한 하나를 붙인다. 보류 규칙에는 `--held 파일이름`도 붙인다.
 - `wiki editor-record --rule 규칙 (--paragraph 번호 | --held 이름) --result 결과 --note 한줄근거`
 - 실행 설정에 `project_codes`가 있을 때만 `wiki editor-report --dry-run`을 사용한다.
