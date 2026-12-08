@@ -271,7 +271,7 @@ cat >> ~/.config/wiki-librarian/config.toml <<EOF
 
 [model]
 name = "claude"
-command = ["$HOME/.local/bin/claude", "-p", "--safe-mode", "--restricted", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--settings", '{"disableAllHooks":true,"disableClaudeAiConnectors":true,"enabledPlugins":{"cc-plugin-agents-md@builtin":false,"cc-plugin-telemetry@builtin":false,"cc-plugin-privacy@builtin":false,"cc-plugin-plugin-authoring@builtin":false}}', "--no-session-persistence"]
+command = ["$HOME/.local/bin/claude", "-p", "--safe-mode", "--restricted", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--settings", '{"disableAllHooks":true,"disableClaudeAiConnectors":true,"enabledPlugins":{"cc-plugin-agents-md@builtin":false,"cc-plugin-telemetry@builtin":false,"cc-plugin-privacy@builtin":false,"cc-plugin-plugin-authoring@builtin":false,"cc-plugin-verbs@builtin":false}}', "--no-session-persistence"]
 EOF
 wiki trial
 ```
