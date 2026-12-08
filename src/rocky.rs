@@ -278,6 +278,38 @@ struct AskRequest {
 const EVIDENCE_KINDS: [&str; 4] = ["실행", "사용자", "자료", "AI 의견"];
 const MAX_LIMIT: usize = 50;
 const MAX_ATTACHMENT_BYTES: usize = 1_048_576;
+const OFFLINE_INLINE_MAX_BYTES: usize = 2_000_000;
+
+#[derive(Clone, Copy, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum OfflineScope {
+    Wiki,
+    Public,
+    Full,
+}
+
+impl OfflineScope {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Wiki => "wiki",
+            Self::Public => "public",
+            Self::Full => "full",
+        }
+    }
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct OfflineExportRequest {
+    #[schemars(
+        description = "내려받을 범위: wiki(기본, wiki/ 전체+index.md+log.md, 비공개 폴더 포함), public(공개 wiki/+index.md+log.md만), full(wiki/+raw/ 텍스트 원자료+index.md+log.md). never_send·숨긴 문서·민감정보 패턴 파일은 항상 제외됩니다"
+    )]
+    scope: Option<OfflineScope>,
+}
+
+#[derive(serde::Deserialize)]
+struct ExportQuery {
+    scope: Option<OfflineScope>,
+}
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct Attachment {
@@ -447,6 +479,21 @@ impl Librarian {
     ) -> Result<CallToolResult, ErrorData> {
         let person = person_of(&parts)?;
         blocking(move || receipt_state(person, receipt), Fix::Usage).await
+    }
+
+    #[tool(
+        name = "wiki_offline_export",
+        description = "오프라인에서 쓸 위키 스냅샷(.tar)을 내려받습니다. scope는 wiki(기본, 비공개 폴더 포함), public(공개 문서만), full(wiki/+raw/ 텍스트 원자료) 가운데 고릅니다. 2MB 이하면 tar+base64로 바로 돌려주고, 넘으면 같은 Bearer 토큰으로 내려받을 GET /export 경로를 돌려줍니다.",
+        annotations(read_only_hint = true)
+    )]
+    async fn wiki_offline_export(
+        &self,
+        Extension(parts): Extension<axum::http::request::Parts>,
+        Parameters(OfflineExportRequest { scope }): Parameters<OfflineExportRequest>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let _person = person_of(&parts)?;
+        let scope = scope.unwrap_or(OfflineScope::Wiki);
+        blocking(move || offline_export(scope), Fix::Usage).await
     }
 
     #[tool(
@@ -1110,6 +1157,208 @@ fn unauthorized() -> axum::response::Response {
     ))
 }
 
+fn offline_collect(
+    root: &Path,
+    dir: &Path,
+    exts: &[&str],
+    skip_attachments: bool,
+    c: &Config,
+    hidden: &DisabledList,
+    out: &mut BTreeSet<String>,
+) -> Result<()> {
+    if !dir.try_exists()? {
+        return Ok(());
+    }
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(cur) = todo.pop() {
+        for entry in fs::read_dir(&cur)? {
+            let entry = entry?;
+            let ft = entry.file_type()?;
+            if ft.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if ft.is_dir() {
+                if skip_attachments && entry.file_name() == "첨부" {
+                    continue;
+                }
+                todo.push(path);
+            } else if ft.is_file() {
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_lowercase);
+                if !ext.as_deref().is_some_and(|e| exts.contains(&e)) {
+                    continue;
+                }
+                let rel = catalog::relative(root, &path)?;
+                if c.denies_body(&rel) || hidden.contains_key(&rel) {
+                    continue;
+                }
+                out.insert(rel);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn build_offline_tar(scope: OfflineScope) -> Result<(Vec<u8>, Vec<String>, usize)> {
+    let mut c = rocky_config()?;
+    c.reveal_private = !matches!(scope, OfflineScope::Public);
+    let hidden = disabled(&c.state)?;
+    let mut candidates = BTreeSet::new();
+    for top in ["index.md", "log.md", "SCHEMA.md", "AGENTS.md"] {
+        let path = c.wiki.join(top);
+        if path.is_file()
+            && !fs::symlink_metadata(&path)?.file_type().is_symlink()
+            && !c.denies_body(top)
+            && !hidden.contains_key(top)
+        {
+            candidates.insert(top.to_owned());
+        }
+    }
+    offline_collect(
+        &c.wiki,
+        &c.wiki.join("wiki"),
+        &["md"],
+        false,
+        &c,
+        &hidden,
+        &mut candidates,
+    )?;
+    if matches!(scope, OfflineScope::Full) {
+        offline_collect(
+            &c.wiki,
+            &c.wiki.join("raw"),
+            &["md", "txt"],
+            true,
+            &c,
+            &hidden,
+            &mut candidates,
+        )?;
+    }
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut included = Vec::new();
+    let mut excluded = 0usize;
+    for rel in candidates {
+        if sensitive(&rel).is_some() {
+            excluded += 1;
+            continue;
+        }
+        let full = c.wiki.join(&rel);
+        let Ok(text) = fs::read_to_string(&full) else {
+            excluded += 1;
+            continue;
+        };
+        if sensitive(&text).is_some() {
+            excluded += 1;
+            continue;
+        }
+        let bytes = text.as_bytes();
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o644);
+        header.set_mtime(
+            fs::metadata(&full)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+        );
+        header.set_cksum();
+        builder.append_data(&mut header, &rel, bytes)?;
+        included.push(rel);
+    }
+    let tar_bytes = builder.into_inner()?;
+    Ok((tar_bytes, included, excluded))
+}
+
+fn offline_filename(scope: OfflineScope) -> String {
+    format!(
+        "wiki-offline-{}-{}.tar",
+        scope.as_str(),
+        kst().format("%Y%m%d")
+    )
+}
+
+fn offline_export(scope: OfflineScope) -> Result<Value> {
+    use base64::Engine;
+    let (tar_bytes, files, excluded) = build_offline_tar(scope)?;
+    let sha256 = format!("{:x}", Sha256::digest(&tar_bytes));
+    let filename = offline_filename(scope);
+    let download_path = format!("/export?scope={}", scope.as_str());
+    if tar_bytes.len() <= OFFLINE_INLINE_MAX_BYTES {
+        let data_base64 = base64::engine::general_purpose::STANDARD.encode(&tar_bytes);
+        Ok(json!({
+            "mode": "inline",
+            "scope": scope.as_str(),
+            "filename": filename,
+            "file_count": files.len(),
+            "excluded": excluded,
+            "bytes": tar_bytes.len(),
+            "sha256": sha256,
+            "encoding": "tar+base64",
+            "data_base64": data_base64,
+            "download_path": download_path,
+            "files": files,
+        }))
+    } else {
+        Ok(json!({
+            "mode": "download",
+            "scope": scope.as_str(),
+            "filename": filename,
+            "file_count": files.len(),
+            "excluded": excluded,
+            "bytes": tar_bytes.len(),
+            "sha256": sha256,
+            "download_path": download_path,
+            "files": files,
+        }))
+    }
+}
+
+async fn export_http(
+    axum::extract::Query(query): axum::extract::Query<ExportQuery>,
+) -> axum::response::Response {
+    let scope = query.scope.unwrap_or(OfflineScope::Wiki);
+    let built = tokio::task::spawn_blocking(move || build_offline_tar(scope)).await;
+    match built {
+        Ok(Ok((tar_bytes, files, _))) => {
+            let sha256 = format!("{:x}", Sha256::digest(&tar_bytes));
+            let filename = offline_filename(scope);
+            let mut response = axum::response::Response::new(axum::body::Body::from(tar_bytes));
+            let headers = response.headers_mut();
+            headers.insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("application/x-tar"),
+            );
+            if let Ok(v) = axum::http::HeaderValue::from_str(&format!(
+                "attachment; filename=\"{filename}\""
+            )) {
+                headers.insert(axum::http::header::CONTENT_DISPOSITION, v);
+            }
+            if let Ok(v) = axum::http::HeaderValue::from_str(&sha256) {
+                headers.insert(axum::http::HeaderName::from_static("x-wiki-sha256"), v);
+            }
+            if let Ok(v) = axum::http::HeaderValue::from_str(&files.len().to_string()) {
+                headers.insert(axum::http::HeaderName::from_static("x-wiki-files"), v);
+            }
+            response
+        }
+        Ok(Err(e)) => axum::response::IntoResponse::into_response((
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            json!({"error": remedy::tool_details(&e, Fix::Usage)}).to_string(),
+        )),
+        Err(e) => axum::response::IntoResponse::into_response((
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            json!({"error": {"what": e.to_string(), "fix": "다시 시도하십시오"}}).to_string(),
+        )),
+    }
+}
+
 fn serve(
     state: &Path,
     bind: &str,
@@ -1138,7 +1387,10 @@ fn serve(
                 .with_allowed_origins(allowed_origins)
                 .enforce_origin_validation(),
         );
-        let router = axum::Router::new().nest_service("/mcp", service).layer(
+        let router = axum::Router::new()
+            .route("/export", axum::routing::get(export_http))
+            .nest_service("/mcp", service)
+            .layer(
             axum::middleware::from_fn(
                 move |request: axum::extract::Request, next: axum::middleware::Next| {
                     let state = state.clone();

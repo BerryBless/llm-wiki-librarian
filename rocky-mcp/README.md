@@ -110,6 +110,16 @@ bearer_token_env_var = "WIKI_TOKEN"
 
 출력: `accepted`(대기) / `held`(보류, 사유) / `installed`(반영, 문단 번호와 문서 경로. 철회만 한 메모는 문단 없이 원자료 경로 `source`) / `superseded`(반영 뒤 모두 대체·철회됨). 자기가 올린 것만 볼 수 있다. 접수 번호의 이름 칸과 메모 머리말의 `호스트`가 모두 토큰 이름과 같아야 한다(2026-12-01 결정: PC 이름에 하이픈이 있으면 이름 칸만으로는 구별되지 않는다). 반영된 접수인데 원자료 폴더(`raw/` 아래 어디든)에서 원본 메모를 찾지 못하면 본인 것으로 확인할 수 없어 거부한다. 머리말이 없거나 깨진 메모는 이름 칸만으로 확인한다.
 
+### `wiki_offline_export` — 오프라인 데이터 받기
+
+| 입력 | 뜻 |
+|---|---|
+| `scope` | `wiki`(기본, `wiki/` 전체+`index.md`+`log.md`, 비공개 폴더 포함) · `public`(공개 `wiki/`+`index.md`+`log.md`만) · `full`(`wiki/`+`raw/` 텍스트 원자료+`index.md`+`log.md`) |
+
+- `never_send`, `wiki_disable`로 숨긴 문서, 심볼릭 링크, 민감정보 패턴이 걸린 파일, `raw/`의 `첨부` 폴더와 비-UTF8 파일은 항상 제외한다.
+- `.tar` 묶음이 2MB 이하면 `mode: "inline"`으로 `data_base64`(`encoding: "tar+base64"`)와 `sha256`·`files`·`download_path`를 함께 돌려준다.
+- 2MB를 넘으면 `mode: "download"`와 `download_path`(`GET /export?scope=...`)를 돌려준다. `GET /export`는 `/mcp`와 같은 `Authorization: Bearer <토큰>` 인증을 쓰며 `application/x-tar` 본문과 `X-Wiki-Sha256` 헤더를 반환한다.
+
 ### 관리자 전용
 
 | 도구 | 하는 일 |
