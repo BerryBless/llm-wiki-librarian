@@ -83,6 +83,7 @@ pub fn findings_from(c: &Config, db: &rusqlite::Connection) -> Result<Vec<Findin
             evidence,
         })
     };
+    let mut holders = db.prepare("SELECT record FROM files JOIN paragraphs ON files.id=paragraphs.file WHERE files.path=? AND paragraphs.id != ''")?;
     let mut graph = BTreeMap::<String, Vec<String>>::new();
     for (name, targets) in &links {
         for link in targets
@@ -96,7 +97,26 @@ pub fn findings_from(c: &Config, db: &rusqlite::Connection) -> Result<Vec<Findin
                     graph.entry(name.clone()).or_default().push(path);
                 }
             } else if name.starts_with("wiki/") && !c.denies_body(name) {
-                add("broken_link", name, None, "링크 대상 경로 없음".into());
+                let needle = format!("]({link})");
+                let mut ids = Vec::new();
+                let mut rows = holders.query([name])?;
+                while let Some(row) = rows.next()? {
+                    let p: paragraph::Paragraph = serde_json::from_str(&row.get::<_, String>(0)?)?;
+                    if p.status == "current" && p.body.contains(&needle) {
+                        ids.push(Some(p.id));
+                    }
+                }
+                if ids.is_empty() {
+                    ids.push(None);
+                }
+                for id in &ids {
+                    add(
+                        "broken_link",
+                        name,
+                        id.as_deref(),
+                        format!("링크 대상 경로 없음: {link}"),
+                    );
+                }
             }
         }
     }
