@@ -97,7 +97,7 @@ pub fn resolved(c: &Config, file: &Path, link: &str) -> Option<PathBuf> {
         }
     }
     let p = p.canonicalize().ok()?;
-    (p.starts_with(&c.vault_root) && p.is_file()).then_some(p)
+    p.starts_with(&c.vault_root).then_some(p)
 }
 
 pub fn plain_path(root: &Path, path: &Path) -> Result<()> {
