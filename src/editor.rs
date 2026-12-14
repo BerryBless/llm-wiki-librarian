@@ -293,9 +293,14 @@ pub fn record(
             "cleanup_proposal" => "사용자몫",
             "duplicate_hold" => "판정불가",
             "external_edit" => "버림",
-            _ => bail!("--held는 cleanup_proposal 또는 duplicate_hold 규칙에서만 사용하십시오"),
+            _ if held.is_some() => {
+                bail!("--held는 cleanup_proposal 또는 duplicate_hold 규칙에서만 사용하십시오")
+            }
+            _ => bail!("{rule} 규칙에는 --paragraph 문단번호를 지정하십시오"),
         };
-        let name = held.context("--held 이름이 필요합니다")?;
+        let name = held.with_context(|| {
+            format!("{rule} 규칙에는 --held 보류 파일 이름을 지정하십시오. wiki held 목록의 name을 사용하십시오")
+        })?;
         ensure!(
             result == "틀림" || result == "버림" || result == allowed,
             "허용되지 않는 --result입니다. {rule}에는 틀림, 버림 또는 {allowed}를 지정하십시오"

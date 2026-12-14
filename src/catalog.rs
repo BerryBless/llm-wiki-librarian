@@ -125,6 +125,10 @@ pub fn held_name(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
+pub fn held_file(name: &str) -> &str {
+    name.strip_prefix("inbox/보류/").unwrap_or(name)
+}
+
 pub fn held_at(memo: &Path) -> Result<chrono::DateTime<FixedOffset>> {
     let reason = memo.with_added_extension("reason");
     let written = if reason.try_exists()? {

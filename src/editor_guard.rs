@@ -332,7 +332,8 @@ fn bash_allowed(command: &str, context: &GuardContext) -> io::Result<bool> {
     let options: &[&str] = match sub.as_str() {
         "lint" => return Ok(values.is_empty()),
         "held" => {
-            return Ok(values.is_empty() || (values.len() == 1 && !HELD_NAME.is_match(&values[0])));
+            return Ok(values.is_empty()
+                || (values.len() == 1 && !HELD_NAME.is_match(catalog::held_file(&values[0]))));
         }
         "ask" => &["--history", "--limit"],
         "memo"

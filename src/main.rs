@@ -51,7 +51,10 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     #[command(about = "보류된 공개 메모 목록이나 한 건을 조회합니다")]
-    Held { name: Option<String> },
+    Held {
+        #[arg(value_parser = held_arg)]
+        name: Option<String>,
+    },
     #[command(about = "담당 기기의 위키 보호 기준을 관리합니다")]
     Protect {
         #[command(subcommand)]
@@ -74,9 +77,9 @@ enum Cmd {
     EditorRecord {
         #[arg(long)]
         rule: String,
-        #[arg(long, required_unless_present = "held", conflicts_with = "held")]
+        #[arg(long, conflicts_with = "held")]
         paragraph: Option<String>,
-        #[arg(long)]
+        #[arg(long, value_parser = held_arg)]
         held: Option<String>,
         #[arg(long)]
         result: String,
@@ -135,7 +138,7 @@ enum Cmd {
         project: Option<String>,
         #[arg(long)]
         editor: Option<String>,
-        #[arg(long, requires = "editor")]
+        #[arg(long, requires = "editor", value_parser = held_arg)]
         held: Option<String>,
         #[arg(long)]
         title: String,
@@ -426,6 +429,10 @@ impl Config {
             })
     }
 }
+fn held_arg(name: &str) -> Result<String, std::convert::Infallible> {
+    Ok(catalog::held_file(name).to_owned())
+}
+
 fn config_path() -> Result<PathBuf> {
     let base = if cfg!(windows) {
         PathBuf::from(env::var("APPDATA")?)
