@@ -163,7 +163,7 @@ struct Located {
 }
 
 static DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d{4}-\d{2}-\d{2}\b").unwrap());
-fn sources(path: &str, text: &str) -> Vec<String> {
+pub fn sources(path: &str, text: &str) -> Vec<String> {
     let mut links = Vec::new();
     for m in catalog::LINKS.captures_iter(text) {
         let Ok(dest) = percent_encoding::percent_decode_str(m[1].split('#').next().unwrap_or(""))

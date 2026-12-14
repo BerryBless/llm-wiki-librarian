@@ -98,15 +98,27 @@ pub fn findings_from(c: &Config, db: &rusqlite::Connection) -> Result<Vec<Findin
                 }
             } else if name.starts_with("wiki/") && !c.denies_body(name) {
                 let needle = format!("]({link})");
+                let source = paragraph::sources(name, &format!("[]({link})")).pop();
                 let mut ids = Vec::new();
+                let mut in_old = false;
                 let mut rows = holders.query([name])?;
                 while let Some(row) = rows.next()? {
                     let p: paragraph::Paragraph = serde_json::from_str(&row.get::<_, String>(0)?)?;
-                    if p.status == "current" && p.body.contains(&needle) {
+                    if !p.body.contains(&needle)
+                        && source.as_ref().is_none_or(|s| !p.sources.contains(s))
+                    {
+                        continue;
+                    }
+                    if p.status == "current" {
                         ids.push(Some(p.id));
+                    } else {
+                        in_old = true;
                     }
                 }
                 if ids.is_empty() {
+                    if in_old {
+                        continue;
+                    }
                     ids.push(None);
                 }
                 for id in &ids {
