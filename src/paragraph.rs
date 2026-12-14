@@ -17,6 +17,8 @@ pub struct Paragraph {
     pub replaced_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retracted_by: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unmarked: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -337,6 +339,7 @@ fn located(path: &str, text: &str) -> Vec<Located> {
                 .into(),
                 replaced_by,
                 retracted_by,
+                unmarked: mark_end.is_none(),
             },
         });
         i = end;

@@ -189,7 +189,10 @@ pub fn findings_from(c: &Config, db: &rusqlite::Connection) -> Result<Vec<Findin
                 ),
             );
         }
-        if !librarian::reference_block(&p.body) && (p.date.is_none() || p.sources.is_empty()) {
+        if !p.unmarked
+            && !librarian::reference_block(&p.body)
+            && (p.date.is_none() || p.sources.is_empty())
+        {
             let evidence = match (p.date.is_none(), p.sources.is_empty()) {
                 (true, true) => "둘 다 없음",
                 (true, false) => "날짜 없음",
