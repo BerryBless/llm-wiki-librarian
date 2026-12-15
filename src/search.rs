@@ -189,7 +189,7 @@ pub fn snapshot(c: &Config) -> Result<Connection> {
 fn index_documents(c: &Config, mut db: Connection) -> Result<Connection> {
     db.busy_timeout(std::time::Duration::from_secs(20))?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if tx.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? != 9 {
+    if tx.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? != 10 {
         tx.execute_batch("DROP TABLE IF EXISTS search; DROP TABLE IF EXISTS links; DROP TABLE IF EXISTS paragraphs; DROP TABLE IF EXISTS files;
         DROP TABLE IF EXISTS raw_search; DROP TABLE IF EXISTS raw_paragraphs; DROP TABLE IF EXISTS raw_files;
         CREATE TABLE raw_files(id INTEGER PRIMARY KEY,path TEXT NOT NULL UNIQUE,mtime INTEGER,size INTEGER,excluded TEXT,title TEXT);
@@ -204,7 +204,7 @@ fn index_documents(c: &Config, mut db: Connection) -> Result<Connection> {
         CREATE INDEX paragraph_file ON paragraphs(file);
         CREATE INDEX paragraph_replacement ON paragraphs(replaced_by);
         CREATE TABLE links(file INTEGER,target TEXT,PRIMARY KEY(file,target));
-        PRAGMA user_version=9;")?;
+        PRAGMA user_version=10;")?;
     }
     let mut current = BTreeMap::new();
     storage::plain(&c.wiki.join("wiki"))?;

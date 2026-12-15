@@ -19,6 +19,8 @@ pub struct Paragraph {
     pub retracted_by: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unmarked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -285,11 +287,9 @@ fn located(path: &str, text: &str) -> Vec<Located> {
             full
         };
         let summary = mark.as_ref().is_some_and(|m| m.summary);
-        let body = if summary {
-            body.rsplit_once("\n충돌 요약 · ")
-                .map_or(body, |(original, _)| original)
-        } else {
-            body
+        let (body, conflict) = match body.rsplit_once("\n충돌 요약 · ") {
+            Some((original, conflict)) if summary => (original, Some(conflict.to_owned())),
+            _ => (body, None),
         };
         let src = sources(
             path,
@@ -340,6 +340,7 @@ fn located(path: &str, text: &str) -> Vec<Located> {
                 replaced_by,
                 retracted_by,
                 unmarked: mark_end.is_none(),
+                conflict,
             },
         });
         i = end;

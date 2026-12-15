@@ -1156,19 +1156,19 @@ fn conflicts() -> Result<Value> {
     let db = search::synchronize(&c)?;
     let paragraphs = db
         .prepare("SELECT record FROM paragraphs WHERE instr(record, ?) > 0")?
-        .query_map(["충돌 요약 · "], |r| r.get::<_, String>(0))?
+        .query_map([r#""conflict":"#], |r| r.get::<_, String>(0))?
         .map(|record| Ok(serde_json::from_str::<paragraph::Paragraph>(&record?)?))
         .filter(|p: &Result<paragraph::Paragraph>| {
             p.as_ref().map_or(true, |p| {
                 p.replaced_by.is_none()
                     && p.retracted_by.is_none()
-                    && p.body.contains("충돌 요약 · ")
+                    && p.conflict.is_some()
                     && !c.denies_body(&p.path)
                     && !hidden.contains_key(&p.path)
                     && !hidden.contains_key(&p.id)
             })
         })
-        .map(|p| p.map(|p| json!({"id": p.id, "path": p.path, "heading": p.heading, "date": p.date, "body": p.body, "sources": p.sources})))
+        .map(|p| p.map(|p| json!({"id": p.id, "path": p.path, "heading": p.heading, "date": p.date, "body": p.body, "conflict": p.conflict, "sources": p.sources})))
         .collect::<Result<Vec<_>>>()?;
     let held = catalog::held(&c, None)?["held"]
         .as_array()
