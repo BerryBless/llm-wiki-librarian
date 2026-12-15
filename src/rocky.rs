@@ -269,7 +269,7 @@ fn disabled(state: &Path) -> Result<DisabledList> {
 struct AskRequest {
     #[schemars(description = "찾을 질문 (필수)")]
     question: String,
-    #[schemars(description = "돌려받을 최대 문단 수, 기본 5")]
+    #[schemars(description = "돌려받을 최대 문단 수, 기본 3")]
     limit: Option<usize>,
     #[schemars(description = "대체·철회된 옛 문단도 볼지, 기본 false")]
     history: Option<bool>,
@@ -430,7 +430,7 @@ struct Librarian;
 impl Librarian {
     #[tool(
         name = "wiki_ask",
-        description = "사내 사서 위키에서 찾습니다. 일을 시작하거나 위키에 올리기 전에 먼저 이 도구로 찾습니다. 결과는 문단 목록 JSON이고, 각 문단의 sources가 근거입니다. 판단에 쓰기 전에 근거를 확인하십시오.",
+        description = "사내 사서 위키에서 찾습니다. 일을 시작하거나 위키에 올리기 전에 먼저 이 도구로 찾습니다. 결과는 문단 번호·문서·앞부분 목록입니다. question에 문단 번호(p-…)를 넣으면 그 문단 전문과 근거(sources)가 나옵니다. 판단에 쓰기 전에 전문과 근거를 확인하십시오.",
         annotations(read_only_hint = true)
     )]
     async fn wiki_ask(
@@ -442,7 +442,7 @@ impl Librarian {
             history,
         }): Parameters<AskRequest>,
     ) -> Result<CallToolResult, ErrorData> {
-        let limit = limit.unwrap_or(5);
+        let limit = limit.unwrap_or(3);
         if !(1..=MAX_LIMIT).contains(&limit) {
             return Err(ErrorData::invalid_params(
                 format!("limit에는 1부터 {MAX_LIMIT}까지의 정수를 적으십시오"),
@@ -618,16 +618,67 @@ fn ask(person: String, question: String, history: bool, limit: usize) -> Result<
             disabled: &hidden,
         }),
     );
-    let recorded = metrics::rocky_ask(
-        &c,
-        &person,
-        result.as_ref().ok().is_some_and(|v| v["found"] == true),
-    );
+    let by_id = search::is_paragraph_id(question.trim());
+    let recorded = if by_id {
+        Ok(())
+    } else {
+        metrics::rocky_ask(
+            &c,
+            &person,
+            result.as_ref().ok().is_some_and(|v| v["found"] == true),
+        )
+    };
     let mut value = result?;
+    if !by_id {
+        value = listing(value);
+    }
     if let Err(e) = recorded {
         value["warnings"] = json!([unrecorded(&e)]);
     }
     Ok(value)
+}
+
+const SNIPPET_CHARS: usize = 80;
+
+fn listing(mut value: Value) -> Value {
+    let entries = |key: &str, value: &mut Value| -> Vec<Value> {
+        let Some(Value::Array(items)) = value.as_object_mut().and_then(|o| o.remove(key)) else {
+            return Vec::new();
+        };
+        items
+            .into_iter()
+            .map(|p| {
+                let text = p["body"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let mut snippet: String = text.chars().take(SNIPPET_CHARS).collect();
+                if text.chars().count() > SNIPPET_CHARS {
+                    snippet.push('…');
+                }
+                let mut entry = json!({"id":p["id"],"path":p["path"],"snippet":snippet});
+                for key in ["replaced_by", "project", "project_code"] {
+                    if !p[key].is_null() {
+                        entry[key] = p[key].clone();
+                    }
+                }
+                entry
+            })
+            .collect()
+    };
+    let paragraphs = entries("paragraphs", &mut value);
+    let similar = entries("similar", &mut value);
+    if paragraphs.is_empty() {
+        value["similar"] = json!(similar);
+    } else {
+        let o = value.as_object_mut().unwrap();
+        o.remove("raw");
+        o.remove("raw_excluded");
+    }
+    value["paragraphs"] = json!(paragraphs);
+    value
 }
 
 fn unrecorded(e: &anyhow::Error) -> String {

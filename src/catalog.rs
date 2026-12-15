@@ -672,19 +672,26 @@ pub fn ask(
     );
     ensure!(limit > 0, "--limit에는 양수를 지정하십시오");
     let mut db = search::synchronize(c)?;
+    let by_id = search::is_paragraph_id(q.trim());
     let (query, pool) = match strict {
         Some(s) => (search::expand(q, s.synonyms), 50.max(limit * 2)),
         None => (q.to_owned(), limit.min(c.ask_chars)),
     };
     let queries = match strict {
+        _ if by_id => vec![q.trim().to_owned()],
         Some(s) => vec![
             search::strong_match(q, s.synonyms),
             search::any_term(&query),
         ],
-        None if search::is_paragraph_id(q.trim()) => vec![q.trim().to_owned()],
         None => vec![search::any_term(&query)],
     };
-    let docs = Documents::search(&db, c, &queries, history && !answer, pool)?;
+    let docs = Documents::search(
+        &db,
+        c,
+        &queries,
+        (history || (by_id && strict.is_some())) && !answer,
+        pool,
+    )?;
     let excluded = search::excluded(&db, c.scope.as_deref())?;
     let mut items = Vec::new();
     let mut weak = Vec::new();
@@ -722,7 +729,7 @@ pub fn ask(
             items.push((f, None, false));
             continue;
         };
-        let Some(Strict { synonyms, .. }) = strict else {
+        let Some(Strict { synonyms, .. }) = strict.filter(|_| !by_id) else {
             items.push((Fragment::Body(m), None, false));
             continue;
         };
@@ -808,7 +815,7 @@ pub fn ask(
     }
     let mut raw = Vec::new();
     let mut raw_excluded = 0;
-    if !answer && c.scope.is_none() {
+    if !answer && c.scope.is_none() && !by_id {
         let (hits, skipped) = search::raw_lookup(&mut db, c, &query, limit)?;
         raw_excluded = skipped;
         let mut budget = c.ask_chars;

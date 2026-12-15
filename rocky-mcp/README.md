@@ -50,20 +50,26 @@ bearer_token_env_var = "WIKI_TOKEN"
 
 | 입력 | 뜻 |
 |---|---|
-| `question` | 질문 (필수) |
-| `limit` | 최대 문단 수, 기본 5 |
+| `question` | 질문 (필수). 문단 번호(`p-…`) 하나를 넣으면 그 문단 전문 |
+| `limit` | 최대 문단 수, 기본 3 |
 | `history` | 대체·철회된 옛 문단도 볼지, 기본 false |
 
-출력은 지금 `wiki ask` JSON에 `similar`와 문단별 `coverage`를 더한 것이다.
+질문의 출력은 목록이다. 문단마다 번호, 문서 경로, 본문 앞 80자(줄바꿈은 공백으로, 잘렸으면 `…`)만 나오고, 대체된 문단이면 `replaced_by`, 프로젝트 분류(`[report]`)가 있으면 `project`·`project_code`가 붙는다. `paragraphs`가 있으면 `similar`·`raw`·`raw_excluded`는 빠진다. `paragraphs`가 비었을 때만 `similar` 목록과 원자료(`raw`, 본문 포함)가 나온다(2026-12-14 사용자 지시 "위키의 토큰 사용량을 10%로 줄여봐").
 
 ```json
-{"found": false,
- "paragraphs": [],
- "similar": [{"id": "p-…", "path": "wiki/jenkins.md", "heading": "백업", "date": "2026-11-27", "body": "…", "sources": ["raw/…"], "coverage": {"hits": 1, "of": 3}}],
- "raw": [], "raw_excluded": 0}
+{"found": true,
+ "paragraphs": [{"id": "p-…", "path": "wiki/jenkins.md", "snippet": "2026-11-27 Jenkins 백업은 …"}]}
 ```
 
-- `coverage`는 질문 낱말 `of`개 가운데 문단(문서 경로에서 `wiki/`와 확장자를 뺀 부분·제목·소제목·본문)에 있는 것이 `hits`개라는 뜻이다. 조사를 뗀 형태와 동의어도 같은 낱말로 센다. 한 글자 낱말(키, 값 등)도 질문 낱말로 세지만 색인에 없으므로 맞지 않는다.
+문단 번호를 넣으면 그 문단 하나가 `wiki ask` JSON 꼴(소제목, 날짜, 본문, `sources`, `coverage` 없음)로 나온다. 대체된 옛 판도 `history` 없이 나오며 그때는 그 판을 대체한 문단도 함께 나온다. 숨긴 문단은 나오지 않는다. 원자료는 찾지 않고, 사용 기록(질문 수·찾은 비율)에도 세지 않는다.
+
+```json
+{"found": true,
+ "paragraphs": [{"id": "p-…", "path": "wiki/jenkins.md", "heading": "백업", "date": "2026-11-27", "body": "…", "sources": ["raw/…"], "origin": "internal", "status": "current", "replaced_by": null}],
+ "similar": []}
+```
+
+- 문단을 가르는 `coverage`(출력에는 나오지 않는다)는 질문 낱말 `of`개 가운데 문단(문서 경로에서 `wiki/`와 확장자를 뺀 부분·제목·소제목·본문)에 있는 것이 `hits`개라는 뜻이다. 조사를 뗀 형태와 동의어도 같은 낱말로 센다. 한 글자 낱말(키, 값 등)도 질문 낱말로 세지만 색인에 없으므로 맞지 않는다.
 - 엄격 기준(임시): `hits`가 2개 이상이면 `paragraphs`, 아니면 `similar`. 한 낱말 질문은 그 낱말이 있으면 `paragraphs`. `found`는 `paragraphs`가 있을 때만 true다. 원자료(`raw`)만 걸린 경우에도 `found`는 false다.
 - 후보는 질문 낱말 묶음(동의어 포함) 둘 이상을 함께 가진 문단을 먼저, 그다음 낱말 하나라도 가진 문단 순으로 50개(또는 `limit`의 2배)까지 뽑는다(2026-12-01 결정). 전에는 낱말 하나만 가진 짧은 문단이 50개를 넘으면 낱말을 모두 가진 긴 문단이 후보에서 빠졌다(합성 위키 측정).
 - `paragraphs`와 `similar`는 각각 `limit`개까지다. `limit`은 1~50이다. 맞은 낱말이 하나도 없는 문단은 `similar`에도 넣지 않는다.

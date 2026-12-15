@@ -271,7 +271,7 @@ cat >> ~/.config/wiki-librarian/config.toml <<EOF
 
 [model]
 name = "claude"
-command = ["$HOME/.local/bin/claude", "-p", "--safe-mode", "--restricted", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--settings", '{"disableAllHooks":true,"disableClaudeAiConnectors":true,"enabledPlugins":{"cc-plugin-agents-md@builtin":false,"cc-plugin-telemetry@builtin":false,"cc-plugin-privacy@builtin":false,"cc-plugin-plugin-authoring@builtin":false,"cc-plugin-verbs@builtin":false}}', "--no-session-persistence"]
+command = ["$HOME/.local/bin/claude", "-p", "--safe-mode", "--restricted", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--settings", '{"disableAllHooks":true,"disableClaudeAiConnectors":true,"enabledPlugins":{"cc-plugin-agents-md@builtin":false,"cc-plugin-telemetry@builtin":false,"cc-plugin-privacy@builtin":false,"cc-plugin-plugin-authoring@builtin":false,"cc-plugin-verbs@builtin":false},"env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1"}}', "--no-session-persistence", "--effort", "low", "--system-prompt", "위키 사서의 판정 모델이다. 코드 울타리나 설명 없이 JSON 객체 하나만 출력한다."]
 EOF
 wiki trial
 ```
