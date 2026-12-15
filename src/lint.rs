@@ -141,7 +141,11 @@ pub fn findings_from(c: &Config, db: &rusqlite::Connection) -> Result<Vec<Findin
     }
     for path in links
         .keys()
-        .filter(|p| p.starts_with("wiki/") && !reachable.contains(*p))
+        .filter(|p| {
+            p.starts_with("wiki/")
+                && !reachable.contains(*p)
+                && !c.private_path(Path::new(p.as_str()))
+        })
     {
         add("unindexed", path, None, "index.md에서 닿지 않음".into());
     }
