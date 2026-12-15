@@ -844,3 +844,66 @@ fn t11_librarian_holds_malformed_and_private_store_headers() {
     assert_eq!(held.len(), cases.len() + 1, "{v}");
     assert_eq!(v["applied"].as_array().unwrap().len(), 1, "{v}");
 }
+
+fn external(wiki: &Wiki, name: &str, title: &str, body: &str) {
+    let dir = wiki.vault.join("inbox/외부");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(name),
+        format!(
+            "---\n제목: '{title}'\n날짜: 2026-12-14T07:55:00+09:00\n호스트: claude.ai\n근거: 사용자 말 (대화, 2026-12-14 07:55 KST)\n출처 구분: external\n---\n{body}\n"
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn external_memo_with_unusable_title_is_held_not_retried() {
+    let wiki = Wiki::new(None);
+    let long = "편".repeat(61);
+    let cases = [
+        (
+            "a-colon.md",
+            "편집자 연습 모드 17회 결과: 판정 (요약)".to_owned(),
+            "쓸 수 없는 글자 `:` `(` `)`",
+        ),
+        ("b-long.md", long, "180바이트 초과(183바이트)"),
+    ];
+    for (name, title, _) in &cases {
+        external(&wiki, name, title, &format!("{name} 연습 결과 본문입니다."));
+    }
+    external(
+        &wiki,
+        "c-good.md",
+        "편집자 연습 모드 17회 결과",
+        "편집자 연습 모드 열일곱 번째 결과 기록입니다.",
+    );
+    let (ok, v) = wiki.run(&["run"]);
+    assert!(ok, "{v}");
+    assert_eq!(v["failed"], json!([]), "{v}");
+    let held = v["held"].as_array().unwrap();
+    for (name, _, problem) in &cases {
+        let item = held
+            .iter()
+            .find(|h| h["file"] == format!("inbox/보류/{name}"))
+            .unwrap_or_else(|| panic!("{name} {v}"));
+        assert_eq!(
+            item["reason"],
+            format!(
+                "주제 파일명으로 쓸 수 없는 메모 제목 · {problem} · 고칠 곳: 제목을 고쳐 다시 올림"
+            ),
+            "{name}"
+        );
+        assert!(wiki.vault.join(format!("inbox/보류/{name}")).is_file());
+        assert!(!wiki.vault.join(format!("inbox/외부/{name}")).exists());
+    }
+    assert_eq!(held.len(), cases.len(), "{v}");
+    assert_eq!(v["applied"].as_array().unwrap().len(), 1, "{v}");
+    assert!(wiki.vault.join("wiki/외부 메모.md").is_file());
+    assert!(files(&wiki.vault.join("inbox/외부")).is_empty());
+    let (ok, v) = wiki.run(&["run"]);
+    assert!(ok, "{v}");
+    assert_eq!(v["failed"], json!([]), "{v}");
+    assert_eq!(v["held"], json!([]), "{v}");
+    assert_eq!(v["remaining"], 0, "{v}");
+}

@@ -547,7 +547,9 @@ pub fn model(c: &Config, request: Request<'_>, docs: &Documents) -> Result<Decis
 }
 
 fn decision(v: &Value, ids: &[&str], check: bool) -> Result<Decision> {
+    // 명령 검사는 문단을 보내지 않고 related도 쓰지 않으므로 모델이 채운 값을 검사하지 않는다.
     let related = match v.get("related") {
+        _ if check => &[][..],
         None => &[][..],
         Some(value) => value
             .as_array()
@@ -954,4 +956,39 @@ pub fn ask(
         .saturating_sub(result.to_string().chars().count() + suffix.chars().count());
     result["answer"] = json!(format!("{}{suffix}", json_string_prefix(text, budget)));
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_ignores_related_ids_it_never_sent() {
+        let v = json!({"decision":"new","related":["p-unsent"]});
+        assert!(matches!(decision(&v, &[], true), Ok(Decision::New)));
+        let v = json!({"decision":"command","related":"not-an-array"});
+        assert!(matches!(decision(&v, &[], true), Ok(Decision::Command)));
+    }
+
+    #[test]
+    fn check_still_rejects_duplicate_and_conflict() {
+        let v = json!({"decision":"duplicate","related":["p-unsent"]});
+        assert!(decision(&v, &[], true).is_err());
+        let v = json!({"decision":"conflict","related":[],"summary":"x"});
+        assert!(decision(&v, &[], true).is_err());
+    }
+
+    #[test]
+    fn memo_still_rejects_unsent_related_ids() {
+        let v = json!({"decision":"new","related":["p-unsent"]});
+        let Err(err) = decision(&v, &["p-sent"], false) else {
+            panic!("보내지 않은 문단 번호를 받아들였습니다");
+        };
+        assert!(format!("{err:#}").contains("보내지 않은 문단 번호"));
+        let v = json!({"decision":"duplicate","related":["p-sent"]});
+        assert!(matches!(
+            decision(&v, &["p-sent"], false),
+            Ok(Decision::Duplicate { related }) if related == ["p-sent"]
+        ));
+    }
 }

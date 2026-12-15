@@ -286,6 +286,11 @@ struct Queued {
     delay: Duration,
 }
 
+/// Longest wait before a failed memo is judged again. A failure that never
+/// clears (e.g. a rejected target name) costs one model call per retry, so
+/// 5 minutes meant ~290 paid calls a day per stuck memo.
+const RETRY_CAP: Duration = Duration::from_secs(3600);
+
 pub fn serve(c: &Config, dry: bool) -> Result<Value> {
     check(c, false)?;
     if dry {
@@ -337,7 +342,7 @@ pub fn serve(c: &Config, dry: bool) -> Result<Value> {
                     .as_str()
                     .and_then(|p| queue.get_mut(&c.wiki.join(p)))
                 {
-                    entry.delay = (entry.delay * 2).min(Duration::from_secs(300));
+                    entry.delay = (entry.delay * 2).min(RETRY_CAP);
                     entry.ready = Instant::now() + entry.delay;
                 }
             }

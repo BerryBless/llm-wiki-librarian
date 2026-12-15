@@ -655,10 +655,15 @@ fn process(c: &Config, p: &Path, sig: &service::Signature, r: &mut Round) -> Res
         project = Some(known.code.clone());
     }
     let title = memo.title();
-    ensure!(
-        valid_name(title),
-        "주제 파일명으로 쓸 수 없는 메모 제목입니다"
-    );
+    // `wiki memo` refuses such titles, but `inbox/외부/` memos skip that check.
+    // An error would leave the memo in the inbox and fail it every round.
+    if !valid_name(title) {
+        let reason = format!(
+            "주제 파일명으로 쓸 수 없는 메모 제목 · {} · 고칠 곳: 제목을 고쳐 다시 올림",
+            title_problem(title)
+        );
+        return hold_in(c, p, &reason, r, secret || needs_visibility);
+    }
     if !retracts.is_empty() {
         if !declared.is_empty() || chosen.is_some() || secret {
             return hold(
@@ -922,6 +927,31 @@ fn process(c: &Config, p: &Path, sig: &service::Signature, r: &mut Round) -> Res
         retracts: BTreeMap::new(),
     };
     apply(c, &edit, text, r)
+}
+
+/// What `valid_name` refuses in a memo title, for the hold reason.
+fn title_problem(title: &str) -> String {
+    if title.len() > 180 {
+        return format!("180바이트 초과({}바이트)", title.len());
+    }
+    let mut found = Vec::new();
+    for ch in title.chars() {
+        let shown = if ch.is_control() {
+            "제어 문자".to_owned()
+        } else if r#"%[]()#\/:"<>|?*"#.contains(ch) {
+            format!("`{ch}`")
+        } else {
+            continue;
+        };
+        if !found.contains(&shown) {
+            found.push(shown);
+        }
+    }
+    if found.is_empty() {
+        "빈 제목, 앞 마침표, 끝 빈칸·마침표 또는 예약 이름".into()
+    } else {
+        format!("쓸 수 없는 글자 {}", found.join(" "))
+    }
 }
 
 fn retract(
@@ -1774,17 +1804,19 @@ pub fn round(
                 .collect(),
         ),
         ("quarantined", r.quarantined.clone()),
-        (
-            "failed",
-            r.failed
-                .iter()
-                .map(|v| v["file"].as_str().unwrap().to_owned())
-                .collect(),
-        ),
     ] {
         for file in items {
             history.push(json!({"file":file,"decision":label}));
         }
+    }
+    for failure in &r.failed {
+        eprintln!(
+            "반영 실패: {} · {}",
+            failure["file"].as_str().unwrap_or_default(),
+            failure["reason"].as_str().unwrap_or_default()
+        );
+        history
+            .push(json!({"file":failure["file"],"decision":"failed","reason":failure["reason"]}));
     }
     let committed = storage::seal(c)?;
     metrics::round(c, r.applied.len(), r.held.len(), without_model)?;
@@ -1817,4 +1849,25 @@ pub fn round(
         )?,
     )?;
     Ok(serde_json::to_value(r)?)
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+
+    #[test]
+    fn title_problem_names_what_valid_name_refuses() {
+        assert_eq!(
+            title_problem("결과: 판정 (요약) / 2:1"),
+            "쓸 수 없는 글자 `:` `(` `)` `/`"
+        );
+        assert_eq!(title_problem(&"가".repeat(61)), "180바이트 초과(183바이트)");
+        for title in [".숨김", "끝 마침표.", "CON"] {
+            assert!(!valid_name(title), "{title}");
+            assert_eq!(
+                title_problem(title),
+                "빈 제목, 앞 마침표, 끝 빈칸·마침표 또는 예약 이름"
+            );
+        }
+    }
 }

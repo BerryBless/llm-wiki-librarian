@@ -260,10 +260,13 @@ pub fn findings_from(c: &Config, db: &rusqlite::Connection) -> Result<Vec<Findin
             }
         }
     }
-    if result.iter().any(|f| f.rule == "external_edit") {
+    // A hold the user already judged (반영 or 버림) stays in inbox/보류 but is
+    // no longer an open finding.
+    let judged_rule = |rule: &str| matches!(rule, "external_edit" | "duplicate_hold");
+    if result.iter().any(|f| judged_rule(&f.rule)) {
         let state = editor::read(&c.editor.state_file)?;
         result.retain(|f| {
-            f.rule != "external_edit"
+            !judged_rule(&f.rule)
                 || !state
                     .held
                     .get(&f.path)
