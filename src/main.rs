@@ -18,6 +18,7 @@ mod editor;
 mod editor_guard;
 #[cfg(unix)]
 mod editor_run;
+mod held_archive;
 mod http;
 mod metrics;
 mod migration;
@@ -54,6 +55,20 @@ enum Cmd {
     Held {
         #[arg(value_parser = held_arg)]
         name: Option<String>,
+    },
+    #[command(about = "held-delete가 상태 폴더로 옮긴 보류를 되돌립니다")]
+    HeldArchive {
+        #[arg(long)]
+        restore: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    #[command(
+        about = "반영 원자료가 있거나 버림 판정된 공개 보류를 위키에서 지우고 상태 폴더에 되돌리기용 사본을 남깁니다"
+    )]
+    HeldDelete {
+        #[arg(long)]
+        dry_run: bool,
     },
     #[command(about = "담당 기기의 위키 보호 기준을 관리합니다")]
     Protect {
@@ -1579,7 +1594,10 @@ fn execute(args: Cli) -> Result<Value> {
             editor: Some(_), ..
         } => Fix::Editor,
         Cmd::Memo { .. } => Fix::Memo,
-        Cmd::Held { .. } | Cmd::Requeue { .. } => Fix::Held,
+        Cmd::Held { .. }
+        | Cmd::Requeue { .. }
+        | Cmd::HeldArchive { .. }
+        | Cmd::HeldDelete { .. } => Fix::Held,
         Cmd::EditorRecord { .. } | Cmd::EditorNotice { .. } | Cmd::EditorReport { .. } => {
             Fix::Editor
         }
@@ -1600,6 +1618,8 @@ fn execute(args: Cli) -> Result<Value> {
     let execute_command = || -> Result<Value> {
         match args.command {
             Cmd::Held { name } => catalog::held(&c, name.as_deref()),
+            Cmd::HeldArchive { restore, dry_run } => held_archive::restore(&c, &restore, dry_run),
+            Cmd::HeldDelete { dry_run } => held_archive::delete_judged(&c, dry_run),
             Cmd::Protect { action, dry_run } => protect::command(&c, action, dry_run),
             Cmd::Requeue { name } => librarian::requeue(&c, &name),
             Cmd::EditorReport {

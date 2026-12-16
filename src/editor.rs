@@ -8,6 +8,8 @@ pub(super) struct State {
     pub(super) held: BTreeMap<String, Value>,
 }
 
+const HELD_DISCARD: &str = "held_discard";
+
 static EMPTY_STATE: LazyLock<State> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../deploy/linux/editor-state.json"))
         .expect("편집자 상태 기본 형식")
@@ -251,13 +253,14 @@ pub fn record(
     result: &str,
     note: &str,
 ) -> Result<Value> {
+    let user_only = matches!(rule, "external_edit" | HELD_DISCARD);
     ensure!(
-        rule == "external_edit" || c.editor.rules.contains_key(rule),
+        user_only || c.editor.rules.contains_key(rule),
         "지원하지 않는 편집자 규칙입니다. --rule 이름을 확인하십시오"
     );
     ensure!(
-        rule != "external_edit" || (held.is_some() && result == "버림"),
-        "외부 수정 보류에는 --held 이름과 --result 버림을 지정하십시오"
+        !user_only || (held.is_some() && result == "버림"),
+        "{rule}에는 --held 이름과 --result 버림을 지정하십시오"
     );
     ensure!(
         !note.trim().is_empty()
@@ -292,7 +295,7 @@ pub fn record(
         let allowed = match rule {
             "cleanup_proposal" => "사용자몫",
             "duplicate_hold" => "판정불가",
-            "external_edit" => "버림",
+            "external_edit" | HELD_DISCARD => "버림",
             _ if held.is_some() => {
                 bail!("--held는 cleanup_proposal 또는 duplicate_hold 규칙에서만 사용하십시오")
             }
@@ -337,7 +340,8 @@ pub fn held_for_rule(c: &Config, name: &str, rule: &str) -> Result<Value> {
         item["reason"]
             .as_str()
             .and_then(|reason| lint::held_finding(c, reason))
-            .is_some_and(|(matched, _)| matched == rule),
+            .map_or(HELD_DISCARD, |(matched, _)| matched)
+            == rule,
         "이 보류 사유는 {rule} 대상이 아닙니다. wiki held에서 사유와 고칠 곳을 확인하십시오"
     );
     Ok(item)
@@ -381,9 +385,23 @@ pub fn reflected_state(
         }
     }
     let mut reflected = BTreeSet::new();
+    for key in reflections(c, waiting)?.into_keys() {
+        let entry = state
+            .held
+            .entry(key.clone())
+            .or_insert_with(|| json!({"rule":"external_edit"}));
+        entry["result"] = json!("반영");
+        entry["checked"] = json!(checked);
+        reflected.insert(key);
+    }
+    Ok((state, reflected))
+}
+
+pub fn reflections(c: &Config, mut waiting: BTreeSet<String>) -> Result<BTreeMap<String, PathBuf>> {
+    let mut found = BTreeMap::new();
     let raw = c.wiki.join("raw");
     if waiting.is_empty() || !raw.try_exists()? {
-        return Ok((state, reflected));
+        return Ok(found);
     }
     for path in storage::files(&raw)? {
         let name = catalog::relative(&c.wiki, &path)?;
@@ -423,20 +441,14 @@ pub fn reflected_state(
                 .cloned();
             if let Some(key) = key {
                 waiting.remove(&key);
-                let entry = state
-                    .held
-                    .entry(key.clone())
-                    .or_insert_with(|| json!({"rule":"external_edit"}));
-                entry["result"] = json!("반영");
-                entry["checked"] = json!(checked);
-                reflected.insert(key);
+                found.insert(key, path.clone());
             }
         }
         if waiting.is_empty() {
             break;
         }
     }
-    Ok((state, reflected))
+    Ok(found)
 }
 
 pub struct Day {
