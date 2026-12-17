@@ -1,6 +1,7 @@
 use super::*;
 use std::time::Duration;
 
+#[derive(Clone, Copy)]
 pub enum Task {
     Memo,
     Ask,

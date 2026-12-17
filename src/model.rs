@@ -13,6 +13,11 @@ pub enum Backend {
         state: PathBuf,
     },
     Http(http::Connection),
+    Fallback {
+        main: Box<Backend>,
+        aid: Box<Backend>,
+        aid_name: String,
+    },
 }
 pub fn nonce() -> Result<String> {
     let mut bytes = [0u8; 24];
@@ -30,10 +35,36 @@ impl Backend {
             return Ok(("미설정".into(), Self::Unset));
         };
         let table = entry.as_table_like().context("[model] 형식 오류")?;
+        let (name, main) = Self::parse_one(table, state, vault)?;
+        let Some(aid) = table.get("fallback") else {
+            return Ok((name, main));
+        };
+        let aid = aid.as_table_like().context("[model.fallback] 형식 오류")?;
+        ensure!(
+            !aid.contains_key("fallback"),
+            "보조 모델에는 다시 보조 모델을 둘 수 없습니다"
+        );
+        let (aid_name, aid) = Self::parse_one(aid, state, vault)?;
+        Ok((
+            format!("{name}, 보조 {aid_name}"),
+            Self::Fallback {
+                main: Box::new(main),
+                aid: Box::new(aid),
+                aid_name,
+            },
+        ))
+    }
+
+    fn parse_one(
+        table: &dyn toml_edit::TableLike,
+        state: &Path,
+        vault: &Path,
+    ) -> Result<(String, Self)> {
         ensure!(
             table.iter().all(|(k, _)| matches!(
                 k,
                 "name"
+                    | "fallback"
                     | "command"
                     | "endpoint"
                     | "endpoint_env"
@@ -115,6 +146,7 @@ impl Backend {
             Self::Unset => Err(problem("모델을 설정하지 않았습니다", Fix::Config)),
             Self::Http(_) => Ok(()),
             Self::Command { command, state } => verified(command, state).map(|_| ()),
+            Self::Fallback { main, aid, .. } => main.check().and_then(|_| aid.check()),
         }
     }
     pub fn respond(
@@ -124,9 +156,20 @@ impl Backend {
         task: http::Task,
         usage: &mut Vec<Value>,
         trial_reply: Option<&std::cell::RefCell<trial::Reply>>,
-        record_attempt: impl FnMut(),
+        record_attempt: &mut dyn FnMut(),
     ) -> Result<Value> {
         match self {
+            Self::Fallback {
+                main,
+                aid,
+                aid_name,
+            } => main
+                .respond(system, data, task, usage, trial_reply, record_attempt)
+                .or_else(|e| {
+                    eprintln!("주 모델 실패, 보조 모델 {aid_name}로 다시 판정합니다: {e:#}");
+                    usage.push(json!({"fallback":aid_name,"main_error":format!("{e:#}")}));
+                    aid.respond(system, data, task, usage, trial_reply, record_attempt)
+                }),
             Self::Unset => Err(problem("모델을 설정하지 않았습니다", Fix::Config)),
             Self::Command { command, state } => {
                 let input = format!("{system}\n{data}");

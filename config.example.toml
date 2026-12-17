@@ -71,6 +71,11 @@ min_pass_rate = 0.0
 # 인증 값을 읽을 환경 변수 이름입니다. 비밀값은 설정에 적지 않습니다.
 # key_env = "ANTHROPIC_API_KEY"
 
+# [model.fallback]
+# 주 모델이 답하지 못할 때 같은 요청을 한 번 보낼 보조 모델입니다. 형식은 [model]과 같습니다.
+# name = "claude"
+# command = ["claude", "-p"]
+
 [librarians.infra]
 # 질문 사서가 찾을 폴더. writer의 범위는 wiki 전체입니다.
 scope = "wiki/인프라"
