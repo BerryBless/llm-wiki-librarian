@@ -620,7 +620,7 @@ fn call(
     label: &str,
     sent: Vec<Value>,
 ) -> Result<Value> {
-    let record_attempt = || {
+    let mut record_attempt = || {
         c.calls.set(c.calls.get() + 1);
         c.sent
             .borrow_mut()
@@ -632,7 +632,7 @@ fn call(
         task,
         &mut c.usage.borrow_mut(),
         c.trial_reply.as_ref(),
-        record_attempt,
+        &mut record_attempt,
     )
 }
 

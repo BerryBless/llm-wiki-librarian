@@ -77,6 +77,7 @@
 | `endpoint_env` | `"LOCAL_LLM_BASE_URL"` | 서버 주소를 읽을 환경 변수 이름입니다. endpoint와 함께 지정할 수 없습니다. |
 | `effort` | `"low"` | Anthropic의 추론 강도입니다. |
 | `key_env` | `"ANTHROPIC_API_KEY"` | 인증 값을 읽을 환경 변수 이름입니다. 비밀값은 설정에 적지 않습니다. |
+| `fallback` | `[model.fallback]` 절 | 보조 모델입니다. 형식은 [model]과 같고, 그 안에 다시 `fallback`을 둘 수 없습니다. 주 모델이 연결 실패·시간 초과·형식 오류로 답하지 못하면 같은 요청을 보조 모델로 한 번 보냅니다. 넘어간 호출은 회차 기록 `usage`에 `{"fallback": 보조 이름, "main_error": 사유}`로 남고, 실행 기록의 모델 이름은 `주 이름, 보조 보조 이름`입니다. |
 
 ## librarians.infra
 
