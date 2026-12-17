@@ -214,7 +214,10 @@ systemctl status wiki-rocky --no-pager
 ```sh
 sudo -u <사용자> -i wiki rocky token issue --person <이름>
 sudo -u <사용자> -i wiki rocky token issue --person <관리자 이름> --admin
+sudo -u <사용자> -i wiki rocky token issue --person <로컬 모델 에이전트 이름> --private-reader
 ```
+
+비공개 폴더 본문은 `--private-reader` 토큰만 봅니다. 이 토큰은 로컬 모델 에이전트에만 발급합니다.
 
 토큰 명령은 반드시 1~3단계 계정(`<사용자>`)으로 실행합니다. 다른 계정에서 실행하면 그 계정의 설정을 보므로, 발급이 성공한 것처럼 보여도 서버에서는 401이 나옵니다. 목록과 끊기도 `sudo -u <사용자> -i wiki rocky token list`, `… revoke --person <이름>`으로 합니다.
 

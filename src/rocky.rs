@@ -96,6 +96,11 @@ pub enum TokenAction {
         person: String,
         #[arg(long)]
         admin: bool,
+        #[arg(
+            long,
+            help = "비공개 폴더 본문을 읽을 수 있는 토큰. 로컬 모델 에이전트에만 발급합니다"
+        )]
+        private_reader: bool,
     },
     #[command(about = "토큰을 바로 끊습니다")]
     Revoke {
@@ -112,6 +117,8 @@ struct Holder {
     issued: String,
     #[serde(default)]
     admin: bool,
+    #[serde(default)]
+    private_reader: bool,
 }
 
 type Holders = BTreeMap<String, Holder>;
@@ -154,7 +161,11 @@ pub fn command(c: &Config, action: Action) -> Result<Value> {
 fn token(state: &Path, action: TokenAction) -> Result<Value> {
     let mut holders = load(state)?;
     match action {
-        TokenAction::Issue { person, admin } => {
+        TokenAction::Issue {
+            person,
+            admin,
+            private_reader,
+        } => {
             if !author_name(&person) {
                 return Err(remedy::advised(
                     format!("토큰을 받을 사람의 이름으로 쓸 수 없습니다: {person:?}"),
@@ -171,12 +182,13 @@ fn token(state: &Path, action: TokenAction) -> Result<Value> {
                         sha256: digest(&token),
                         issued: issued.clone(),
                         admin,
+                        private_reader,
                     },
                 )
                 .is_some();
             storage::write_json(&tokens_path(state), &holders)?;
             Ok(
-                json!({"person": person, "token": token, "issued": issued, "admin": admin, "replaced": replaced}),
+                json!({"person": person, "token": token, "issued": issued, "admin": admin, "private_reader": private_reader, "replaced": replaced}),
             )
         }
         TokenAction::Revoke { person } => {
@@ -193,7 +205,7 @@ fn token(state: &Path, action: TokenAction) -> Result<Value> {
         TokenAction::List => Ok(json!({
             "holders": holders
                 .iter()
-                .map(|(person, h)| json!({"person": person, "issued": h.issued, "admin": h.admin}))
+                .map(|(person, h)| json!({"person": person, "issued": h.issued, "admin": h.admin, "private_reader": h.private_reader}))
                 .collect::<Vec<_>>()
         })),
     }
@@ -216,6 +228,7 @@ fn author_name(person: &str) -> bool {
 struct Person {
     name: String,
     admin: bool,
+    private_reader: bool,
 }
 
 fn holder_of(state: &Path, header: Option<&str>) -> Result<Option<Person>> {
@@ -233,6 +246,7 @@ fn holder_of(state: &Path, header: Option<&str>) -> Result<Option<Person>> {
         .map(|(name, h)| Person {
             name,
             admin: h.admin,
+            private_reader: h.private_reader,
         }))
 }
 
@@ -301,7 +315,7 @@ impl OfflineScope {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct OfflineExportRequest {
     #[schemars(
-        description = "내려받을 범위: wiki(기본, wiki/ 전체+index.md+log.md, 비공개 폴더 포함), public(공개 wiki/+index.md+log.md만), full(wiki/+raw/ 텍스트 원자료+index.md+log.md). never_send·숨긴 문서·민감정보 패턴 파일은 항상 제외됩니다"
+        description = "내려받을 범위: wiki(기본, wiki/ 전체+index.md+log.md, 비공개 폴더는 비공개 읽기 토큰일 때만), public(공개 wiki/+index.md+log.md만), full(wiki/+raw/ 텍스트 원자료+index.md+log.md). never_send·숨긴 문서·민감정보 패턴 파일은 항상 제외됩니다"
     )]
     scope: Option<OfflineScope>,
 }
@@ -387,17 +401,17 @@ struct EditorRequest {
     reason: Option<String>,
 }
 
-fn person_of(parts: &axum::http::request::Parts) -> Result<String, ErrorData> {
+fn person_of(parts: &axum::http::request::Parts) -> Result<Person, ErrorData> {
     parts
         .extensions
         .get::<Person>()
-        .map(|p| p.name.clone())
+        .cloned()
         .ok_or_else(|| ErrorData::internal_error("토큰 확인 정보가 없습니다", None))
 }
 
-fn admin_of(parts: &axum::http::request::Parts) -> Result<String, CallToolResult> {
+fn admin_of(parts: &axum::http::request::Parts) -> Result<Person, CallToolResult> {
     match parts.extensions.get::<Person>() {
-        Some(Person { name, admin: true }) => Ok(name.clone()),
+        Some(person) if person.admin => Ok(person.clone()),
         _ => Err(CallToolResult::error(vec![ContentBlock::text(
             json!({"error": {
                 "what": "관리자 토큰만 쓸 수 있는 도구입니다",
@@ -451,7 +465,11 @@ impl Librarian {
         }
         let history = history.unwrap_or(false);
         let person = person_of(&parts)?;
-        blocking(move || ask(person, question, history, limit), Fix::Ask).await
+        blocking(
+            move || ask(person.name, person.private_reader, question, history, limit),
+            Fix::Ask,
+        )
+        .await
     }
 
     #[tool(
@@ -463,7 +481,7 @@ impl Librarian {
         Extension(parts): Extension<axum::http::request::Parts>,
         Parameters(request): Parameters<MemoRequest>,
     ) -> Result<CallToolResult, ErrorData> {
-        let person = person_of(&parts)?;
+        let person = person_of(&parts)?.name;
         blocking(move || memo(person, request), Fix::Memo).await
     }
 
@@ -477,13 +495,13 @@ impl Librarian {
         Extension(parts): Extension<axum::http::request::Parts>,
         Parameters(ReceiptRequest { receipt }): Parameters<ReceiptRequest>,
     ) -> Result<CallToolResult, ErrorData> {
-        let person = person_of(&parts)?;
+        let person = person_of(&parts)?.name;
         blocking(move || receipt_state(person, receipt), Fix::Usage).await
     }
 
     #[tool(
         name = "wiki_offline_export",
-        description = "오프라인에서 쓸 위키 스냅샷(.tar)을 내려받습니다. scope는 wiki(기본, 비공개 폴더 포함), public(공개 문서만), full(wiki/+raw/ 텍스트 원자료) 가운데 고릅니다. 2MB 이하면 tar+base64로 바로 돌려주고, 넘으면 같은 Bearer 토큰으로 내려받을 GET /export 경로를 돌려줍니다.",
+        description = "오프라인에서 쓸 위키 스냅샷(.tar)을 내려받습니다. scope는 wiki(기본, 비공개 폴더는 비공개 읽기 토큰일 때만), public(공개 문서만), full(wiki/+raw/ 텍스트 원자료) 가운데 고릅니다. 2MB 이하면 tar+base64로 바로 돌려주고, 넘으면 같은 Bearer 토큰으로 내려받을 GET /export 경로를 돌려줍니다.",
         annotations(read_only_hint = true)
     )]
     async fn wiki_offline_export(
@@ -491,9 +509,9 @@ impl Librarian {
         Extension(parts): Extension<axum::http::request::Parts>,
         Parameters(OfflineExportRequest { scope }): Parameters<OfflineExportRequest>,
     ) -> Result<CallToolResult, ErrorData> {
-        let _person = person_of(&parts)?;
+        let reader = person_of(&parts)?.private_reader;
         let scope = scope.unwrap_or(OfflineScope::Wiki);
-        blocking(move || offline_export(scope), Fix::Usage).await
+        blocking(move || offline_export(scope, reader), Fix::Usage).await
     }
 
     #[tool(
@@ -506,7 +524,7 @@ impl Librarian {
         Parameters(DisableRequest { target, reason }): Parameters<DisableRequest>,
     ) -> Result<CallToolResult, ErrorData> {
         let admin = match admin_of(&parts) {
-            Ok(name) => name,
+            Ok(person) => person.name,
             Err(refused) => return Ok(refused),
         };
         blocking(move || disable(admin, target, reason), Fix::Usage).await
@@ -551,10 +569,11 @@ impl Librarian {
         &self,
         Extension(parts): Extension<axum::http::request::Parts>,
     ) -> Result<CallToolResult, ErrorData> {
-        if let Err(refused) = admin_of(&parts) {
-            return Ok(refused);
-        }
-        blocking(conflicts, Fix::Held).await
+        let reader = match admin_of(&parts) {
+            Ok(person) => person.private_reader,
+            Err(refused) => return Ok(refused),
+        };
+        blocking(move || conflicts(reader), Fix::Held).await
     }
 
     #[tool(
@@ -567,7 +586,7 @@ impl Librarian {
         Parameters(request): Parameters<EditorRequest>,
     ) -> Result<CallToolResult, ErrorData> {
         let admin = match admin_of(&parts) {
-            Ok(name) => name,
+            Ok(person) => person.name,
             Err(refused) => return Ok(refused),
         };
         blocking(move || editor_tool(admin, request), Fix::Editor).await
@@ -602,9 +621,15 @@ impl ServerHandler for Librarian {
     }
 }
 
-fn ask(person: String, question: String, history: bool, limit: usize) -> Result<Value> {
+fn ask(
+    person: String,
+    reveal_private: bool,
+    question: String,
+    history: bool,
+    limit: usize,
+) -> Result<Value> {
     let mut c = rocky_config()?;
-    c.reveal_private = true;
+    c.reveal_private = reveal_private;
     let synonyms = synonyms()?;
     let hidden = disabled(&c.state)?.into_keys().collect();
     let result = catalog::ask(
@@ -1149,9 +1174,9 @@ fn applied_source(c: &Config, name: &str) -> Result<Option<String>> {
     Ok(None)
 }
 
-fn conflicts() -> Result<Value> {
+fn conflicts(reveal_private: bool) -> Result<Value> {
     let mut c = rocky_config()?;
-    c.reveal_private = true;
+    c.reveal_private = reveal_private;
     let hidden = disabled(&c.state)?;
     let db = search::synchronize(&c)?;
     let paragraphs = db
@@ -1253,9 +1278,12 @@ fn offline_collect(
     Ok(())
 }
 
-fn build_offline_tar(scope: OfflineScope) -> Result<(Vec<u8>, Vec<String>, usize)> {
+fn build_offline_tar(
+    scope: OfflineScope,
+    reveal_private: bool,
+) -> Result<(Vec<u8>, Vec<String>, usize)> {
     let mut c = rocky_config()?;
-    c.reveal_private = !matches!(scope, OfflineScope::Public);
+    c.reveal_private = reveal_private && !matches!(scope, OfflineScope::Public);
     let hidden = disabled(&c.state)?;
     let mut candidates = BTreeSet::new();
     for top in ["index.md", "log.md", "SCHEMA.md", "AGENTS.md"] {
@@ -1333,9 +1361,9 @@ fn offline_filename(scope: OfflineScope) -> String {
     )
 }
 
-fn offline_export(scope: OfflineScope) -> Result<Value> {
+fn offline_export(scope: OfflineScope, reveal_private: bool) -> Result<Value> {
     use base64::Engine;
-    let (tar_bytes, files, excluded) = build_offline_tar(scope)?;
+    let (tar_bytes, files, excluded) = build_offline_tar(scope, reveal_private)?;
     let sha256 = format!("{:x}", Sha256::digest(&tar_bytes));
     let filename = offline_filename(scope);
     let download_path = format!("/export?scope={}", scope.as_str());
@@ -1370,10 +1398,12 @@ fn offline_export(scope: OfflineScope) -> Result<Value> {
 }
 
 async fn export_http(
+    axum::Extension(person): axum::Extension<Person>,
     axum::extract::Query(query): axum::extract::Query<ExportQuery>,
 ) -> axum::response::Response {
     let scope = query.scope.unwrap_or(OfflineScope::Wiki);
-    let built = tokio::task::spawn_blocking(move || build_offline_tar(scope)).await;
+    let built =
+        tokio::task::spawn_blocking(move || build_offline_tar(scope, person.private_reader)).await;
     match built {
         Ok(Ok((tar_bytes, files, _))) => {
             let sha256 = format!("{:x}", Sha256::digest(&tar_bytes));

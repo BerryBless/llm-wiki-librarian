@@ -12,7 +12,7 @@
 | 쓰는 사람 | 나와 동료, 동시에 15명. 모두 에이전트를 쓴다 |
 | 입구 | 모두 이 MCP 하나. 사람용 검색창·봇은 처음에 만들지 않는다. PC의 `wiki` 명령은 Rocky로 옮긴 뒤 쓰지 않는다 |
 | 인증 | 사내망 + HTTPS + 사람마다 개인 토큰. 장비 인증서는 쓰지 않는다 |
-| 보기 | 모든 문서를 모두가 본다. 비공개 문서도 본문까지. "비공개"는 모델·원격 백업으로 보내지 않는다는 뜻만 남는다 |
+| 보기 | 공개 문서는 모두가 본다. 비공개 문서 본문은 비공개 읽기 토큰(로컬 모델 에이전트용)만 보고, 다른 토큰에는 제목만 보인다(2026-12-17 결정). 비공개 문서는 모델·원격 백업으로 보내지 않는다 |
 | 올리기 | 모두 동시에. 글 메모는 일반 사서 처리(판정·배치·대체). 첨부는 1MB까지 |
 | 고치기 | 누구나 근거를 붙여 대체·철회. 어긋나는 글은 둘 다 남기고 관리자가 결정 |
 | 관리자 전용 | 편집자 제안 승인, 끄기·켜기 |
@@ -74,7 +74,7 @@ bearer_token_env_var = "WIKI_TOKEN"
 - 후보는 질문 낱말 묶음(동의어 포함) 둘 이상을 함께 가진 문단을 먼저, 그다음 낱말 하나라도 가진 문단 순으로 50개(또는 `limit`의 2배)까지 뽑는다(2026-12-01 결정). 전에는 낱말 하나만 가진 짧은 문단이 50개를 넘으면 낱말을 모두 가진 긴 문단이 후보에서 빠졌다(합성 위키 측정).
 - `paragraphs`와 `similar`는 각각 `limit`개까지다. `limit`은 1~50이다. 맞은 낱말이 하나도 없는 문단은 `similar`에도 넣지 않는다.
 - 같은 동의어 묶음에 든 질문 낱말(예: "젠킨스(Jenkins)")은 한 낱말로 센다.
-- 비공개 폴더(`[limits] private_folder`)와 비공개 메모 원자료도 MCP 찾기에서는 본문까지 나온다(2026-11-30 사용자 결정: 사내망이므로 보여 준다). `never_send` 패턴에 걸린 문서는 여전히 제목만 나온다. PC의 `wiki ask`는 그대로 제목만 보여 준다.
+- 비공개 폴더(`[limits] private_folder`)와 비공개 메모 원자료는 비공개 읽기 토큰(`--private-reader`)으로 찾을 때만 본문까지 나온다. 다른 토큰에는 `never_send` 문서처럼 제목만 나온다(2026-12-17 사용자 결정: 비공개 본문은 로컬 모델만 읽는다. 2026-11-30 "모두 본문까지" 결정을 대체). 서버는 요청한 쪽이 로컬 모델인지 알 수 없으므로 이 토큰을 누구에게 주느냐가 지키는 선이다. `never_send` 패턴에 걸린 문서는 어느 토큰이든 제목만 나온다. PC의 `wiki ask`는 그대로 제목만 보여 준다.
 - 엄격 기준은 MCP 입구에만 적용된다. PC의 `wiki ask`는 그대로다.
 - 설정의 `[ask] remote`(원격 위키로 질문 보내기)는 MCP 찾기에 쓰지 않는다. MCP 입구는 늘 그 서버의 위키를 찾는다.
 - 사용 기록을 남기지 못하면 결과에 `warnings`가 붙는다. 결과 자체는 정상이다.
@@ -120,7 +120,7 @@ bearer_token_env_var = "WIKI_TOKEN"
 
 | 입력 | 뜻 |
 |---|---|
-| `scope` | `wiki`(기본, `wiki/` 전체+`index.md`+`log.md`, 비공개 폴더 포함) · `public`(공개 `wiki/`+`index.md`+`log.md`만) · `full`(`wiki/`+`raw/` 텍스트 원자료+`index.md`+`log.md`) |
+| `scope` | `wiki`(기본, `wiki/` 전체+`index.md`+`log.md`, 비공개 폴더는 비공개 읽기 토큰일 때만) · `public`(공개 `wiki/`+`index.md`+`log.md`만) · `full`(`wiki/`+`raw/` 텍스트 원자료+`index.md`+`log.md`) |
 
 - `never_send`, `wiki_disable`로 숨긴 문서, 심볼릭 링크, 민감정보 패턴이 걸린 파일, `raw/`의 `첨부` 폴더와 비-UTF8 파일은 항상 제외한다.
 - `.tar` 묶음이 2MB 이하면 `mode: "inline"`으로 `data_base64`(`encoding: "tar+base64"`)와 `sha256`·`files`·`download_path`를 함께 돌려준다.
@@ -150,9 +150,13 @@ bearer_token_env_var = "WIKI_TOKEN"
 ```
 wiki rocky token issue --person 사용자A
 wiki rocky token issue --person 관리자 --admin
+wiki rocky token issue --person 로컬에이전트 --private-reader
 wiki rocky token revoke --person 사용자A
 wiki rocky token list
 ```
+
+- `--private-reader`는 비공개 폴더 본문을 `wiki_ask`, `wiki_conflicts`, `wiki_offline_export`, `GET /export`에서 보여 주는 권한이다. 로컬 모델 에이전트에만 발급한다. 클라우드 모델(Claude Code, Codex 등)을 쓰는 토큰에는 주지 않는다. `--admin`이라고 이 권한이 따라오지 않는다. 비공개 메모 올리기와 `wiki_receipt`는 모든 토큰이 쓸 수 있다.
+- 권한을 바꾸려면 같은 이름으로 다시 `issue`한다(옛 토큰은 그때 끊긴다). `list`에 `private_reader`가 나온다. 이 칸이 없는 옛 토큰 파일은 `false`로 읽는다.
 
 - 사람 이름에는 공백·하이픈(-)·파일명에 못 쓰는 문자를 쓰지 않는다. 이 이름이 올린 메모의 작성자가 된다.
 - `issue`는 토큰을 한 번만 보여 준다. 서버는 sha256 해시만 `<state_dir>/rocky-tokens.json`에 저장한다.
