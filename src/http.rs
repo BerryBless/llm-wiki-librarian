@@ -203,7 +203,7 @@ impl Connection {
             }
         };
         let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(120)))
+            .timeout_global(Some(MODEL_TIMEOUT))
             .http_status_as_error(false)
             .max_redirects(0)
             .build()
@@ -343,9 +343,14 @@ impl Connection {
         model::parse_reply(&message, key.as_deref(), trial_reply)
     }
 }
+const MODEL_TIMEOUT: Duration = Duration::from_secs(60);
+
 fn transport(err: ureq::Error) -> anyhow::Error {
     match err {
-        ureq::Error::Timeout(_) => problem("모델 서버 응답 시간 120초 초과", Fix::Timeout),
+        ureq::Error::Timeout(_) => problem(
+            format!("모델 서버 응답 시간 {}초 초과", MODEL_TIMEOUT.as_secs()),
+            Fix::Timeout,
+        ),
         _ => problem("모델 서버와 통신할 수 없습니다", Fix::Connect),
     }
 }
