@@ -12,7 +12,7 @@
 | 쓰는 사람 | 나와 동료, 동시에 15명. 모두 에이전트를 쓴다 |
 | 입구 | 모두 이 MCP 하나. 사람용 검색창·봇은 처음에 만들지 않는다. PC의 `wiki` 명령은 Rocky로 옮긴 뒤 쓰지 않는다 |
 | 인증 | 사내망 + HTTPS + 사람마다 개인 토큰. 장비 인증서는 쓰지 않는다 |
-| 보기 | 공개 문서는 모두가 본다. 비공개 문서 본문은 비공개 읽기 토큰(로컬 모델 에이전트용)만 보고, 다른 토큰에는 제목만 보인다(2026-12-17 결정). 비공개 문서는 모델·원격 백업으로 보내지 않는다 |
+| 보기 | 공개 문서는 모두가 본다. 비공개 문서 본문은 비공개 읽기 토큰(로컬 모델 에이전트용)만 보고, 다른 토큰에는 제목만 보인다(2026-12-17 결정). 비공개 문서는 모델·원격 백업으로 보내지 않는다. 개인 문서(`personal`)는 올린 사람의 토큰(같은 소유자의 다른 토큰 포함)만 보고 다른 토큰에는 제목·경로도 보이지 않는다(2026-12-18 결정) |
 | 올리기 | 모두 동시에. 글 메모는 일반 사서 처리(판정·배치·대체). 첨부는 1MB까지 |
 | 고치기 | 누구나 근거를 붙여 대체·철회. 어긋나는 글은 둘 다 남기고 관리자가 결정 |
 | 관리자 전용 | 편집자 제안 승인, 끄기·켜기 |
@@ -75,6 +75,7 @@ bearer_token_env_var = "WIKI_TOKEN"
 - `paragraphs`와 `similar`는 각각 `limit`개까지다. `limit`은 1~50이다. 맞은 낱말이 하나도 없는 문단은 `similar`에도 넣지 않는다.
 - 같은 동의어 묶음에 든 질문 낱말(예: "젠킨스(Jenkins)")은 한 낱말로 센다.
 - 비공개 폴더(`[limits] private_folder`)와 비공개 메모 원자료는 비공개 읽기 토큰(`--private-reader`)으로 찾을 때만 본문까지 나온다. 다른 토큰에는 `never_send` 문서처럼 제목만 나온다(2026-12-17 사용자 결정: 비공개 본문은 로컬 모델만 읽는다. 2026-11-30 "모두 본문까지" 결정을 대체). 서버는 요청한 쪽이 로컬 모델인지 알 수 없으므로 이 토큰을 누구에게 주느냐가 지키는 선이다. `never_send` 패턴에 걸린 문서는 어느 토큰이든 제목만 나온다. PC의 `wiki ask`는 그대로 제목만 보여 준다.
+- 개인 문서(`wiki/개인/<소유자>/`, 메모 `inbox/개인/<소유자>/`, 원자료 `raw/날짜/개인/<소유자>/`)는 올린 사람과 같은 소유자의 토큰(비공개 읽기 권한이 없어도)만 `wiki_ask`, `wiki_offline_export`(`public` 범위 제외), `GET /export`에서 본다. 다른 사람의 토큰에는 본문뿐 아니라 제목, 경로, 문단 번호, `titles`, 내보내기 파일 목록에도 나오지 않고, 그 문단을 `replaces`·`retracts`·`wiki_disable`로 가리키면 "찾을 수 없음"이다. `--private-reader`와 `--admin`은 남의 개인 문서를 읽는 권한이 아니다.
 - 엄격 기준은 MCP 입구에만 적용된다. PC의 `wiki ask`는 그대로다.
 - 설정의 `[ask] remote`(원격 위키로 질문 보내기)는 MCP 찾기에 쓰지 않는다. MCP 입구는 늘 그 서버의 위키를 찾는다.
 - 사용 기록을 남기지 못하면 결과에 `warnings`가 붙는다. 결과 자체는 정상이다.
@@ -92,6 +93,7 @@ bearer_token_env_var = "WIKI_TOKEN"
 | `retracts` | 철회할 문단 번호 목록. 대체·대상 문서·비공개·첨부와 함께 쓰지 않는다 |
 | `topic` | 들어갈 문서 `wiki/….md` |
 | `private` | true면 모델·원격 백업으로 보내지 않음, false면 공개. 그림·PDF 첨부에는 꼭 적는다 |
+| `personal` | true면 개인 메모. 모델 판정 없이 `wiki/개인/<소유자>/<제목>.md`에 그대로 반영하고 모델·원격 백업·편집자로 보내지 않는다. 소유자는 토큰에서 정해지며 입력할 수 없다. `private`가 true이면 거부한다(`private: false`와 함께 적으면 개인이 이긴다). `replaces`·`retracts`·`topic`·외부 출처·프로젝트와 함께 쓸 수 없고, 고칠 내용은 새 개인 메모로 올린다. 같은 제목이면 그 문서에 문단이 덧붙는다 |
 | `attachments` | 파일 이름과 내용(base64, 줄바꿈 섞여도 됨), 하나에 1MB까지 |
 
 출력:
@@ -150,12 +152,14 @@ bearer_token_env_var = "WIKI_TOKEN"
 ```
 wiki rocky token issue --person 사용자A
 wiki rocky token issue --person 관리자 --admin
-wiki rocky token issue --person 로컬에이전트 --private-reader
+wiki rocky token issue --person 로컬에이전트 --private-reader --owner 사용자A
+wiki rocky token owner --person 로컬에이전트 --owner 사용자A
 wiki rocky token revoke --person 사용자A
 wiki rocky token list
 ```
 
 - `--private-reader`는 비공개 폴더 본문을 `wiki_ask`, `wiki_conflicts`, `wiki_offline_export`, `GET /export`에서 보여 주는 권한이다. 로컬 모델 에이전트에만 발급한다. 클라우드 모델(Claude Code, Codex 등)을 쓰는 토큰에는 주지 않는다. `--admin`이라고 이 권한이 따라오지 않는다. 비공개 메모 올리기와 `wiki_receipt`는 모든 토큰이 쓸 수 있다.
+- `--owner`는 여러 토큰을 같은 사람으로 묶는다(예: Claude Code 토큰 `사용자A`와 로컬 모델 토큰 `로컬에이전트`가 함께 소유자 `사용자A`). 개인 문서는 같은 소유자의 토큰만 읽는다. 생략하면 소유자는 `--person`과 같고, 이 칸이 없는 옛 토큰 파일도 그렇게 읽는다. 소유자 이름은 대소문자를 가리지 않고 같은 것으로 본다. 이미 발급한 토큰의 소유자는 `token owner`로 토큰을 바꾸지 않고 고친다. `issue`와 `list`에 `owner`가 나온다. `wiki_receipt`는 올린 토큰의 이름으로만 조회된다.
 - 권한을 바꾸려면 같은 이름으로 다시 `issue`한다(옛 토큰은 그때 끊긴다). `list`에 `private_reader`가 나온다. 이 칸이 없는 옛 토큰 파일은 `false`로 읽는다.
 
 - 사람 이름에는 공백·하이픈(-)·파일명에 못 쓰는 문자를 쓰지 않는다. 이 이름이 올린 메모의 작성자가 된다.

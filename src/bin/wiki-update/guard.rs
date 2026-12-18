@@ -19,6 +19,7 @@ const PAGE: usize = 100;
 const STABLE_SECONDS: f64 = 60.0;
 const NAME_LIMIT: usize = 117;
 const PRIVATE: &str = "비공개";
+const PERSONAL: &str = "개인";
 const DIRECTORY: &str = "FILE_INFO_TYPE_DIRECTORY";
 const FILE: &str = "FILE_INFO_TYPE_FILE";
 const ROOT_FILES: [&str; 4] = ["index.md", "log.md", "SCHEMA.md", "AGENTS.md"];
@@ -151,7 +152,9 @@ fn private_target(name: &str, limits: &Limits) -> bool {
     let parts = lower_parts(name);
     let private = lower_parts(&limits.private_folder);
     if parts.starts_with(&private)
-        || (matches!(parts[0].as_str(), "inbox" | "raw") && parts.iter().any(|p| p == PRIVATE))
+        || (matches!(parts[0].as_str(), "inbox" | "raw")
+            && parts.iter().any(|p| p == PRIVATE || p == PERSONAL))
+        || (parts[0] == "wiki" && parts.get(1).is_some_and(|p| p == PERSONAL))
     {
         return true;
     }

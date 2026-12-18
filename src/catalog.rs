@@ -271,17 +271,21 @@ impl InboxMemo {
     pub fn read(c: &Config, path: &Path) -> Result<Self> {
         let name = relative(&c.wiki, path)?;
         let private_inbox = format!("inbox/{PRIVATE_DIR}");
+        let personal = personal_owner(Path::new(&name)).filter(|owner| !owner.is_empty());
         ensure!(
             matches!(
                 name.rsplit_once('/'),
                 Some((dir, _)) if matches!(dir, "inbox" | "inbox/자료" | "inbox/외부") || dir == private_inbox
+                    || personal.as_ref().is_some_and(|owner| dir.to_lowercase() == format!("inbox/{PERSONAL_DIR}/{owner}"))
             ),
             "메모 경로 오류"
         );
         plain_path(&c.wiki, path)?;
         ensure!(
             storage::text_file(path)?
-                && (name.starts_with(&format!("{private_inbox}/")) || !c.denies_body(&name)),
+                && (personal.is_some()
+                    || name.starts_with(&format!("{private_inbox}/"))
+                    || !c.denies_body(&name)),
             "전송할 수 없는 메모입니다"
         );
         let text = fs::read_to_string(path)?;
@@ -330,17 +334,21 @@ impl InboxMemo {
                 }
             }
         }
-        let secret = name.starts_with(&format!("{private_inbox}/"))
+        let secret = personal.is_some()
+            || name.starts_with(&format!("{private_inbox}/"))
             || header
                 .as_ref()
                 .is_some_and(|m| m.visibility.as_deref() == Some("private"));
         let raw = format!(
             "raw/{}/{}{}",
             kst().format("%Y-%m-%d"),
-            if secret {
-                format!("{PRIVATE_DIR}/")
-            } else {
-                String::new()
+            match &personal {
+                Some(_) => {
+                    let owner = name.split('/').nth(2).unwrap();
+                    format!("{PERSONAL_DIR}/{owner}/")
+                }
+                None if secret => format!("{PRIVATE_DIR}/"),
+                None => String::new(),
             },
             path.file_name().unwrap().to_string_lossy()
         );
@@ -379,7 +387,11 @@ impl InboxMemo {
         &self.raw
     }
     pub fn private(&self) -> bool {
-        self.raw.split('/').nth(2) == Some(PRIVATE_DIR)
+        matches!(self.raw.split('/').nth(2), Some(PRIVATE_DIR | PERSONAL_DIR))
+    }
+    pub fn personal(&self) -> Option<&str> {
+        (self.raw.split('/').nth(2) == Some(PERSONAL_DIR))
+            .then(|| self.raw.split('/').nth(3).unwrap())
     }
     pub fn public(&self) -> bool {
         self.header
@@ -694,7 +706,7 @@ pub fn ask(
         (history || (by_id && strict.is_some())) && !answer,
         pool,
     )?;
-    let excluded = search::excluded(&db, c.scope.as_deref())?;
+    let excluded = search::excluded(&db, c, c.scope.as_deref())?;
     let mut items = Vec::new();
     let mut weak = Vec::new();
     let mut strong_count = 0;

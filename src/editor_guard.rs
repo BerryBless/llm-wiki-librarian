@@ -205,6 +205,7 @@ fn protected(path: &Path, wiki: &Path, limits: &GuardLimits) -> io::Result<bool>
     if parts.iter().any(|part| {
         part.starts_with('.')
             || part == PRIVATE_DIR
+            || part == PERSONAL_DIR
             || part.contains("credential")
             || SECRET_NAME.is_match(part)
             || part.ends_with(".pem")

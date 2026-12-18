@@ -14,12 +14,23 @@ pub fn pending(c: &Config) -> Result<Vec<PathBuf>> {
         return Ok(vec![]);
     }
     let mut out = Vec::new();
-    for dir in [
+    let mut dirs = vec![
         inbox.clone(),
         inbox.join("자료"),
         inbox.join("외부"),
         inbox.join(PRIVATE_DIR),
-    ] {
+    ];
+    let personal = inbox.join(PERSONAL_DIR);
+    if personal.exists() {
+        storage::plain(&personal)?;
+        for entry in fs::read_dir(&personal)? {
+            let owner = entry?.path();
+            if owner.is_dir() {
+                dirs.push(owner);
+            }
+        }
+    }
+    for dir in dirs {
         if !dir.exists() {
             continue;
         }
@@ -547,6 +558,21 @@ fn process(c: &Config, p: &Path, sig: &service::Signature, r: &mut Round) -> Res
             );
         }
     }
+    if memo.personal().is_some()
+        && (memo.origin() == "external"
+            || memo
+                .header()
+                .is_some_and(|m| m.project.is_some() || m.topic.is_some())
+            || !declared.is_empty()
+            || !retracts.is_empty())
+    {
+        return hold_private(
+            c,
+            p,
+            "개인 메모는 외부 출처, 프로젝트, 대상 문서, 대체, 철회와 함께 쓸 수 없습니다 · 고칠 곳: 본문만 새 개인 메모로 다시 올림",
+            r,
+        );
+    }
     let found = search::replacements(c, declared)?;
     if let Some(mismatch) = found.iter().find(|f| f.private == Some(!secret)) {
         let reason = if secret {
@@ -584,7 +610,7 @@ fn process(c: &Config, p: &Path, sig: &service::Signature, r: &mut Round) -> Res
         );
     }
     let chosen = memo.header().and_then(|m| m.topic.as_deref());
-    let private_folder = if secret {
+    let private_folder = if secret && memo.personal().is_none() {
         if memo.origin() == "external" {
             return hold_private(c, p, "외부 출처 메모는 비공개로 올릴 수 없습니다.", r);
         }
@@ -849,6 +875,8 @@ fn process(c: &Config, p: &Path, sig: &service::Signature, r: &mut Round) -> Res
         topic.to_owned()
     } else if let Some(para) = nearest {
         para.path.clone()
+    } else if let Some(owner) = memo.personal() {
+        format!("wiki/{PERSONAL_DIR}/{owner}/{title}.md")
     } else if let Some(folder) = private_folder {
         search::best_named(&named, |path| c.private_topic(path))
             .unwrap_or_else(|| format!("{}/{title}.md", folder.display()))
@@ -1223,7 +1251,7 @@ fn status(
         .filter(|s| s.ends_with("정리 제안"))
         .cloned()
         .collect::<Vec<_>>();
-    let excluded = search::excluded(&search::synchronize(c)?, None)?
+    let excluded = search::excluded(&search::synchronize(c)?, c, None)?
         .into_iter()
         .map(|(path, kind)| format!("{path} — 민감정보 패턴({kind})"))
         .collect();

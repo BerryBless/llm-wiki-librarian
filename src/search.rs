@@ -376,6 +376,13 @@ pub fn targets(c: &Config, ids: &[String], retracting: Option<&str>) -> Result<V
             )
         );
         let p = matches.pop().unwrap();
+        ensure!(
+            !c.hides(&p.path),
+            problem(
+                format!("찾을 수 없는 문단 번호입니다: {id}"),
+                Fix::CurrentParagraph
+            )
+        );
         if let Some(next) = &p.replaced_by {
             return Err(problem(
                 format!("이미 대체된 문단입니다: {id} (replaced_by: {next})"),
@@ -496,6 +503,13 @@ fn receipt(c: &Config, db: &Connection, value: &str) -> Result<Replacement> {
         None => None,
         Some("inbox") => Some(false),
         Some(folder) if folder == format!("inbox/{PRIVATE_DIR}") => Some(true),
+        Some(folder)
+            if c.owner
+                .as_ref()
+                .is_some_and(|owner| folder == format!("inbox/{PERSONAL_DIR}/{owner}")) =>
+        {
+            Some(true)
+        }
         Some(_) => {
             return Err(problem(
                 format!(
@@ -520,10 +534,11 @@ fn receipt(c: &Config, db: &Connection, value: &str) -> Result<Replacement> {
         .map(|record| Ok(serde_json::from_str::<Paragraph>(&record?)?))
         .filter(|p: &Result<Paragraph>| {
             p.as_ref().map_or(true, |p| {
-                p.sources.iter().any(|s| {
-                    s.starts_with("raw/")
-                        && Path::new(s).file_name().and_then(|f| f.to_str()) == Some(name)
-                })
+                !c.hides(&p.path)
+                    && p.sources.iter().any(|s| {
+                        s.starts_with("raw/")
+                            && Path::new(s).file_name().and_then(|f| f.to_str()) == Some(name)
+                    })
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -541,6 +556,13 @@ fn receipt(c: &Config, db: &Connection, value: &str) -> Result<Replacement> {
                     );
                 }
             }
+        }
+        if let Some(owner) = &c.owner
+            && c.wiki
+                .join(format!("inbox/{PERSONAL_DIR}/{owner}/{name}"))
+                .is_file()
+        {
+            located = (Some(true), Target::Waiting);
         }
         located
     } else {
@@ -597,7 +619,7 @@ pub fn lookup(
     let mut seen = BTreeSet::new();
     while let Some(row) = rows.next()? {
         let mut p: Paragraph = serde_json::from_str(&row.get::<_, String>(0)?)?;
-        if p.id.is_empty() && !c.denies_body(&p.path) {
+        if c.hides(&p.path) || p.id.is_empty() && !c.denies_body(&p.path) {
             continue;
         }
         let mut chain = BTreeSet::new();
@@ -767,7 +789,7 @@ pub fn raw_lookup(
     let mut open = 0;
     while let Some(row) = rows.next()? {
         let path: String = row.get(0)?;
-        if hits.iter().any(|hit| hit.path == path) {
+        if c.hides(&path) || hits.iter().any(|hit| hit.path == path) {
             continue;
         }
         let restricted = c.denies_body(&path);
@@ -813,6 +835,9 @@ pub fn named_topics(c: &Config, memo_title: &str) -> Result<Vec<(usize, String)>
     while let Some(row) = rows.next()? {
         let path: String = row.get(0)?;
         let heading: Option<String> = row.get(1)?;
+        if c.hides(&path) {
+            continue;
+        }
         let stem = Path::new(&path)
             .file_stem()
             .and_then(|s| s.to_str())
@@ -903,11 +928,12 @@ pub fn best_named(named: &[(usize, String)], keep: impl Fn(&str) -> bool) -> Opt
     best.next().is_none().then(|| path.clone())
 }
 
-pub fn excluded(db: &Connection, scope: Option<&str>) -> Result<Vec<(String, String)>> {
+pub fn excluded(db: &Connection, c: &Config, scope: Option<&str>) -> Result<Vec<(String, String)>> {
     let prefix = scope.map(|s| format!("{s}/"));
     Ok(db
         .prepare("SELECT path,excluded FROM files WHERE excluded IS NOT NULL AND (?1 IS NULL OR substr(path,1,length(?1))=?1) ORDER BY path")?
         .query_map([prefix], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?
+        .filter(|row| row.as_ref().map_or(true, |(path, _)| !c.hides(path)))
         .map(|row| row.map(|(path, kind)| (catalog::display_path(&path), kind)))
         .collect::<rusqlite::Result<_>>()?)
 }
