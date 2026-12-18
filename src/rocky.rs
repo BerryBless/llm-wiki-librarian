@@ -101,6 +101,18 @@ pub enum TokenAction {
             help = "비공개 폴더 본문을 읽을 수 있는 토큰. 로컬 모델 에이전트에만 발급합니다"
         )]
         private_reader: bool,
+        #[arg(
+            long,
+            help = "같은 사람으로 치는 소유자 이름. 개인 문서를 함께 읽습니다. 없으면 --person과 같습니다"
+        )]
+        owner: Option<String>,
+    },
+    #[command(about = "발급해 둔 토큰의 소유자를 바꿉니다. 토큰은 그대로입니다")]
+    Owner {
+        #[arg(long)]
+        person: String,
+        #[arg(long)]
+        owner: String,
     },
     #[command(about = "토큰을 바로 끊습니다")]
     Revoke {
@@ -119,6 +131,14 @@ struct Holder {
     admin: bool,
     #[serde(default)]
     private_reader: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner: Option<String>,
+}
+
+impl Holder {
+    fn owner_of<'a>(&'a self, person: &'a str) -> &'a str {
+        self.owner.as_deref().unwrap_or(person)
+    }
 }
 
 type Holders = BTreeMap<String, Holder>;
@@ -165,6 +185,7 @@ fn token(state: &Path, action: TokenAction) -> Result<Value> {
             person,
             admin,
             private_reader,
+            owner,
         } => {
             if !author_name(&person) {
                 return Err(remedy::advised(
@@ -172,6 +193,9 @@ fn token(state: &Path, action: TokenAction) -> Result<Value> {
                     Fix::Usage,
                     Some("--person에는 공백·하이픈(-)·파일명에 못 쓰는 문자가 없는 이름을 적으십시오. 이 이름이 올린 메모의 작성자로 남습니다".into()),
                 ));
+            }
+            if let Some(owner) = &owner {
+                owner_name(owner)?;
             }
             let token = format!("wk_{}", random_hex(32)?);
             let issued = chrono::Local::now().format("%Y-%m-%d").to_string();
@@ -183,13 +207,27 @@ fn token(state: &Path, action: TokenAction) -> Result<Value> {
                         issued: issued.clone(),
                         admin,
                         private_reader,
+                        owner: owner.clone(),
                     },
                 )
                 .is_some();
             storage::write_json(&tokens_path(state), &holders)?;
             Ok(
-                json!({"person": person, "token": token, "issued": issued, "admin": admin, "private_reader": private_reader, "replaced": replaced}),
+                json!({"person": person, "owner": owner.unwrap_or_else(|| person.clone()), "token": token, "issued": issued, "admin": admin, "private_reader": private_reader, "replaced": replaced}),
             )
+        }
+        TokenAction::Owner { person, owner } => {
+            owner_name(&owner)?;
+            let Some(holder) = holders.get_mut(&person) else {
+                return Err(remedy::advised(
+                    format!("토큰이 없는 사람입니다: {person}"),
+                    Fix::Usage,
+                    Some("`wiki rocky token list`로 이름을 확인하십시오".into()),
+                ));
+            };
+            holder.owner = Some(owner.clone());
+            storage::write_json(&tokens_path(state), &holders)?;
+            Ok(json!({"person": person, "owner": owner}))
         }
         TokenAction::Revoke { person } => {
             if holders.remove(&person).is_none() {
@@ -205,7 +243,7 @@ fn token(state: &Path, action: TokenAction) -> Result<Value> {
         TokenAction::List => Ok(json!({
             "holders": holders
                 .iter()
-                .map(|(person, h)| json!({"person": person, "issued": h.issued, "admin": h.admin, "private_reader": h.private_reader}))
+                .map(|(person, h)| json!({"person": person, "owner": h.owner_of(person), "issued": h.issued, "admin": h.admin, "private_reader": h.private_reader}))
                 .collect::<Vec<_>>()
         })),
     }
@@ -217,6 +255,17 @@ fn random_hex(len: usize) -> Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+fn owner_name(owner: &str) -> Result<()> {
+    if author_name(owner) {
+        return Ok(());
+    }
+    Err(remedy::advised(
+        format!("소유자 이름으로 쓸 수 없습니다: {owner:?}"),
+        Fix::Usage,
+        Some("--owner에는 공백·하이픈(-)·파일명에 못 쓰는 문자가 없는 이름을 적으십시오".into()),
+    ))
+}
+
 fn author_name(person: &str) -> bool {
     !person.is_empty()
         && valid_name(person)
@@ -226,6 +275,7 @@ fn author_name(person: &str) -> bool {
 
 #[derive(Clone)]
 struct Person {
+    owner: String,
     name: String,
     admin: bool,
     private_reader: bool,
@@ -244,6 +294,7 @@ fn holder_of(state: &Path, header: Option<&str>) -> Result<Option<Person>> {
         .into_iter()
         .find(|(_, h)| h.sha256 == wanted)
         .map(|(name, h)| Person {
+            owner: h.owner_of(&name).to_owned(),
             name,
             admin: h.admin,
             private_reader: h.private_reader,
@@ -357,6 +408,10 @@ struct MemoRequest {
         description = "true면 모델·원격 백업으로 보내지 않습니다. false면 공개입니다. 그림·PDF 첨부가 있으면 둘 중 하나를 꼭 적습니다"
     )]
     private: Option<bool>,
+    #[schemars(
+        description = "true면 개인 메모입니다. 올린 사람의 토큰(같은 소유자의 다른 토큰 포함)만 읽을 수 있고 모델·원격 백업·편집자로 가지 않습니다. private와 함께 쓸 수 없고 replaces·retracts·topic도 쓸 수 없습니다"
+    )]
+    personal: Option<bool>,
     #[schemars(description = "첨부 목록, 하나에 1MB까지")]
     attachments: Option<Vec<Attachment>>,
 }
@@ -395,7 +450,9 @@ struct EditorRequest {
         description = "view(기본): 시험 운전 여부, 마지막 하루 요약, 실패, 사용자 몫·판정불가 목록. discard: 편집자가 판정한 보류 하나를 버림으로 기록. release: 시험 운전 해제"
     )]
     action: Option<EditorAction>,
-    #[schemars(description = "discard할 보류 이름. view의 open 목록에서 key가 inbox/보류/로 시작하는 항목의 그 뒤 이름")]
+    #[schemars(
+        description = "discard할 보류 이름. view의 open 목록에서 key가 inbox/보류/로 시작하는 항목의 그 뒤 이름"
+    )]
     held: Option<String>,
     #[schemars(description = "discard 이유 한 줄")]
     reason: Option<String>,
@@ -466,7 +523,16 @@ impl Librarian {
         let history = history.unwrap_or(false);
         let person = person_of(&parts)?;
         blocking(
-            move || ask(person.name, person.private_reader, question, history, limit),
+            move || {
+                ask(
+                    person.name,
+                    person.owner,
+                    person.private_reader,
+                    question,
+                    history,
+                    limit,
+                )
+            },
             Fix::Ask,
         )
         .await
@@ -481,8 +547,8 @@ impl Librarian {
         Extension(parts): Extension<axum::http::request::Parts>,
         Parameters(request): Parameters<MemoRequest>,
     ) -> Result<CallToolResult, ErrorData> {
-        let person = person_of(&parts)?.name;
-        blocking(move || memo(person, request), Fix::Memo).await
+        let person = person_of(&parts)?;
+        blocking(move || memo(person.name, person.owner, request), Fix::Memo).await
     }
 
     #[tool(
@@ -495,8 +561,12 @@ impl Librarian {
         Extension(parts): Extension<axum::http::request::Parts>,
         Parameters(ReceiptRequest { receipt }): Parameters<ReceiptRequest>,
     ) -> Result<CallToolResult, ErrorData> {
-        let person = person_of(&parts)?.name;
-        blocking(move || receipt_state(person, receipt), Fix::Usage).await
+        let person = person_of(&parts)?;
+        blocking(
+            move || receipt_state(person.name, person.owner, receipt),
+            Fix::Usage,
+        )
+        .await
     }
 
     #[tool(
@@ -509,9 +579,13 @@ impl Librarian {
         Extension(parts): Extension<axum::http::request::Parts>,
         Parameters(OfflineExportRequest { scope }): Parameters<OfflineExportRequest>,
     ) -> Result<CallToolResult, ErrorData> {
-        let reader = person_of(&parts)?.private_reader;
+        let person = person_of(&parts)?;
         let scope = scope.unwrap_or(OfflineScope::Wiki);
-        blocking(move || offline_export(scope, reader), Fix::Usage).await
+        blocking(
+            move || offline_export(scope, person.private_reader, person.owner),
+            Fix::Usage,
+        )
+        .await
     }
 
     #[tool(
@@ -623,6 +697,7 @@ impl ServerHandler for Librarian {
 
 fn ask(
     person: String,
+    owner: String,
     reveal_private: bool,
     question: String,
     history: bool,
@@ -630,6 +705,7 @@ fn ask(
 ) -> Result<Value> {
     let mut c = rocky_config()?;
     c.reveal_private = reveal_private;
+    c.owner = Some(owner);
     let synonyms = synonyms()?;
     let hidden = disabled(&c.state)?.into_keys().collect();
     let result = catalog::ask(
@@ -790,7 +866,9 @@ fn editor_tool(admin: String, r: EditorRequest) -> Result<Value> {
                 .held
                 .get(&key)
                 .and_then(|v| v["rule"].as_str())
-                .context("편집자가 판정한 보류가 아닙니다. view의 open 목록에서 이름을 확인하십시오")?
+                .context(
+                    "편집자가 판정한 보류가 아닙니다. view의 open 목록에서 이름을 확인하십시오",
+                )?
                 .to_owned();
             editor::record(
                 &c,
@@ -805,10 +883,7 @@ fn editor_tool(admin: String, r: EditorRequest) -> Result<Value> {
             let _run = editor::idle_run(&c)?;
             let _lock = editor::lock(&c)?;
             let (c, path, mut doc) = editor_settings()?;
-            ensure!(
-                c.editor.dry_run,
-                "시험 운전이 이미 해제되어 있습니다"
-            );
+            ensure!(c.editor.dry_run, "시험 운전이 이미 해제되어 있습니다");
             let record = json!({"by": admin, "at": kst().to_rfc3339()});
             doc["editor"]["dry_run"] = toml_edit::value(false);
             editor::replace(&path, doc.to_string().as_bytes())?;
@@ -826,7 +901,15 @@ fn rocky_config() -> Result<Config> {
     })
 }
 
-fn memo(person: String, r: MemoRequest) -> Result<Value> {
+fn memo(person: String, owner: String, r: MemoRequest) -> Result<Value> {
+    let personal = r.personal.unwrap_or(false);
+    if personal && r.private == Some(true) {
+        return Err(remedy::advised(
+            "personal과 private를 함께 true로 쓸 수 없습니다",
+            Fix::Memo,
+            Some("회사 비공개는 private, 올린 사람만 보는 개인 메모는 personal 하나만 true로 하십시오".into()),
+        ));
+    }
     let mut kinds: Vec<String> = Vec::new();
     for kind in r.evidence_kind {
         if !EVIDENCE_KINDS.contains(&kind.as_str()) {
@@ -848,6 +931,7 @@ fn memo(person: String, r: MemoRequest) -> Result<Value> {
                 project: None,
                 held: None,
                 editor: None,
+                personal: personal.then_some(owner),
                 title: r.title,
                 date: kst().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
                 host: person.clone(),
@@ -859,9 +943,12 @@ fn memo(person: String, r: MemoRequest) -> Result<Value> {
                 bundle: None,
                 replaces: r.replaces.unwrap_or_default(),
                 retracts: r.retracts.unwrap_or_default(),
-                visibility: r
-                    .private
-                    .map(|private| if private { "private" } else { "public" }.into()),
+                visibility: if personal {
+                    Some("private".into())
+                } else {
+                    r.private
+                        .map(|private| if private { "private" } else { "public" }.into())
+                },
                 topic: r.topic.map(|path| path.replace('\\', "/")),
             },
             &r.body,
@@ -965,7 +1052,7 @@ fn write_attachments(dir: &Path, list: Vec<Attachment>) -> Result<Vec<PathBuf>> 
     Ok(paths)
 }
 
-fn receipt_state(person: String, receipt: String) -> Result<Value> {
+fn receipt_state(person: String, owner: String, receipt: String) -> Result<Value> {
     let name = receipt.rsplit('/').next().unwrap_or_default().to_owned();
     let not_own = || {
         remedy::advised(
@@ -977,11 +1064,12 @@ fn receipt_state(person: String, receipt: String) -> Result<Value> {
     if !name.ends_with(".md") || name.splitn(4, '-').nth(2) != Some(person.as_str()) {
         return Err(not_own());
     }
-    let c = rocky_config()?;
+    let mut c = rocky_config()?;
+    c.owner = Some(owner.clone());
     let found = search::replacements(&c, std::slice::from_ref(&receipt))?
         .pop()
         .context("접수 번호 조회 결과가 없습니다")?;
-    match memo_path(&c, &name)? {
+    match memo_path(&c, &name, &owner)? {
         Some(path) if header_host(&path)?.is_some_and(|host| host != person) => {
             return Err(not_own());
         }
@@ -1054,9 +1142,12 @@ fn disable(admin: String, target: String, reason: String) -> Result<Value> {
     let c = rocky_config()?;
     let db = search::synchronize(&c)?;
     let exists = if target.starts_with("p-") {
-        !search::records(&db, &target)?.is_empty()
+        search::records(&db, &target)?
+            .iter()
+            .any(|p| !c.hides(&p.path))
     } else {
         topic_path(&target)
+            && !c.hides(&target)
             && db
                 .query_row("SELECT 1 FROM files WHERE path=?", [&target], |_| Ok(()))
                 .optional()?
@@ -1125,7 +1216,14 @@ fn proposals() -> Result<Value> {
     Ok(json!({"held": items}))
 }
 
-fn memo_path(c: &Config, name: &str) -> Result<Option<PathBuf>> {
+fn memo_path(c: &Config, name: &str, owner: &str) -> Result<Option<PathBuf>> {
+    let personal = c
+        .wiki
+        .join(format!("inbox/{PERSONAL_DIR}/{owner}"))
+        .join(name);
+    if personal.is_file() {
+        return Ok(Some(personal));
+    }
     for dir in ["inbox/보류".to_owned(), "inbox".to_owned()] {
         for dir in [format!("{dir}/{PRIVATE_DIR}"), dir.clone()] {
             let path = c.wiki.join(&dir).join(name);
@@ -1281,9 +1379,11 @@ fn offline_collect(
 fn build_offline_tar(
     scope: OfflineScope,
     reveal_private: bool,
+    owner: String,
 ) -> Result<(Vec<u8>, Vec<String>, usize)> {
     let mut c = rocky_config()?;
     c.reveal_private = reveal_private && !matches!(scope, OfflineScope::Public);
+    c.owner = (!matches!(scope, OfflineScope::Public)).then_some(owner);
     let hidden = disabled(&c.state)?;
     let mut candidates = BTreeSet::new();
     for top in ["index.md", "log.md", "SCHEMA.md", "AGENTS.md"] {
@@ -1361,9 +1461,9 @@ fn offline_filename(scope: OfflineScope) -> String {
     )
 }
 
-fn offline_export(scope: OfflineScope, reveal_private: bool) -> Result<Value> {
+fn offline_export(scope: OfflineScope, reveal_private: bool, owner: String) -> Result<Value> {
     use base64::Engine;
-    let (tar_bytes, files, excluded) = build_offline_tar(scope, reveal_private)?;
+    let (tar_bytes, files, excluded) = build_offline_tar(scope, reveal_private, owner)?;
     let sha256 = format!("{:x}", Sha256::digest(&tar_bytes));
     let filename = offline_filename(scope);
     let download_path = format!("/export?scope={}", scope.as_str());
@@ -1402,8 +1502,10 @@ async fn export_http(
     axum::extract::Query(query): axum::extract::Query<ExportQuery>,
 ) -> axum::response::Response {
     let scope = query.scope.unwrap_or(OfflineScope::Wiki);
-    let built =
-        tokio::task::spawn_blocking(move || build_offline_tar(scope, person.private_reader)).await;
+    let built = tokio::task::spawn_blocking(move || {
+        build_offline_tar(scope, person.private_reader, person.owner)
+    })
+    .await;
     match built {
         Ok(Ok((tar_bytes, files, _))) => {
             let sha256 = format!("{:x}", Sha256::digest(&tar_bytes));
@@ -1414,9 +1516,9 @@ async fn export_http(
                 axum::http::header::CONTENT_TYPE,
                 axum::http::HeaderValue::from_static("application/x-tar"),
             );
-            if let Ok(v) = axum::http::HeaderValue::from_str(&format!(
-                "attachment; filename=\"{filename}\""
-            )) {
+            if let Ok(v) =
+                axum::http::HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
+            {
                 headers.insert(axum::http::header::CONTENT_DISPOSITION, v);
             }
             if let Ok(v) = axum::http::HeaderValue::from_str(&sha256) {

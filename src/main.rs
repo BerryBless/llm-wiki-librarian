@@ -252,6 +252,8 @@ struct Memo {
     held: Option<String>,
     #[serde(skip)]
     editor: Option<String>,
+    #[serde(skip)]
+    personal: Option<String>,
     #[serde(rename = "제목", alias = "title")]
     title: String,
     #[serde(rename = "날짜", alias = "date")]
@@ -306,6 +308,20 @@ struct Memo {
 }
 
 const PRIVATE_DIR: &str = "비공개";
+const PERSONAL_DIR: &str = "개인";
+
+fn personal_owner(path: &Path) -> Option<String> {
+    let parts = path
+        .iter()
+        .map(|p| p.to_string_lossy().to_lowercase())
+        .collect::<Vec<_>>();
+    let at = match parts.first().map(String::as_str) {
+        Some("wiki") => parts.get(1).filter(|p| *p == PERSONAL_DIR).map(|_| 1)?,
+        Some("inbox" | "raw") => parts.iter().position(|p| p == PERSONAL_DIR)?,
+        _ => return None,
+    };
+    Some(parts.get(at + 1).cloned().unwrap_or_default())
+}
 
 fn topic_path(path: &str) -> bool {
     path.ends_with(".md")
@@ -359,6 +375,7 @@ struct Round {
 
 struct Config {
     reveal_private: bool,
+    owner: Option<String>,
     held_days: Option<u64>,
     report: Option<report::Report>,
     has_remote_ask: bool,
@@ -397,9 +414,18 @@ impl Config {
         })
     }
     fn private_topic(&self, topic: &str) -> bool {
-        Path::new(topic)
-            .parent()
-            .is_some_and(|dir| self.private_path(dir))
+        personal_owner(Path::new(topic)).is_none()
+            && Path::new(topic)
+                .parent()
+                .is_some_and(|dir| self.private_path(dir))
+    }
+    fn owns(&self, owner: &str) -> bool {
+        self.owner
+            .as_deref()
+            .is_some_and(|mine| mine.to_lowercase() == owner)
+    }
+    fn hides(&self, path: &str) -> bool {
+        personal_owner(Path::new(path)).is_some_and(|owner| !self.owns(&owner))
     }
     fn save_usage(&self, command: &str) -> Result<()> {
         if self.sent.borrow().is_empty() && self.usage.borrow().is_empty() {
@@ -420,7 +446,11 @@ impl Config {
             require_literal_separator: true,
             require_literal_leading_dot: false,
         };
-        (!self.reveal_private && self.private_path(Path::new(path)))
+        let revealed = match personal_owner(Path::new(path)) {
+            Some(owner) => self.owns(&owner),
+            None => self.reveal_private,
+        };
+        (!revealed && self.private_path(Path::new(path)))
             || self
                 .never_send
                 .iter()
@@ -434,6 +464,7 @@ impl Config {
         let memo_area = matches!(parts.first().map(String::as_str), Some("inbox" | "raw"))
             && parts.iter().any(|p| p == PRIVATE_DIR);
         memo_area
+            || personal_owner(path).is_some()
             || self.private_folder.as_ref().is_some_and(|folder| {
                 let mut components = parts.iter();
                 folder.iter().all(|part| {
@@ -783,6 +814,7 @@ fn config(cmd: &Cmd) -> Result<Config> {
         private_folder,
         max_file_bytes: limit("max_file_bytes", 1_048_576, 0)?,
         reveal_private: false,
+        owner: None,
         held_days: limits
             .and_then(|v| v.get("held_days"))
             .map(|v| {
@@ -991,6 +1023,7 @@ fn memo_warnings(body: &str) -> Vec<String> {
 
 struct MemoShape {
     private: bool,
+    personal: bool,
     external: bool,
     project: bool,
     topic: bool,
@@ -1000,7 +1033,12 @@ struct MemoShape {
 }
 
 fn memo_conflict(m: MemoShape) -> Option<(&'static str, String)> {
-    if m.private && m.external {
+    if m.personal && (m.external || m.project || m.topic || m.replaces || m.retracts) {
+        Some((
+            "개인 메모는 외부 출처, 프로젝트, 대상 문서, 대체, 철회와 함께 쓸 수 없습니다.",
+            "개인 메모는 본문만 올리십시오. 고칠 내용은 새 메모로 올립니다.".into(),
+        ))
+    } else if m.private && m.external {
         Some((
             "외부 출처 메모는 비공개로 올릴 수 없습니다.",
             "--private를 빼고 공개할 수 있는 내용만 올리십시오.".into(),
@@ -1029,6 +1067,7 @@ fn save_memo(c: &Config, mut m: Memo, body: &str, attach: &[PathBuf], dry: bool)
     let secret = m.visibility.as_deref() == Some("private");
     if let Some((what, fix)) = memo_conflict(MemoShape {
         private: secret,
+        personal: m.personal.is_some(),
         external: m.origin == "external",
         project: m.project.is_some(),
         topic: m.topic.is_some(),
@@ -1038,7 +1077,7 @@ fn save_memo(c: &Config, mut m: Memo, body: &str, attach: &[PathBuf], dry: bool)
     }) {
         return Err(remedy::advised(what, Fix::Usage, Some(fix)));
     }
-    if secret {
+    if secret && m.personal.is_none() {
         let folder = c.memo_private_folder()?;
         if let Some(topic) = &m.topic {
             ensure!(
@@ -1272,7 +1311,9 @@ fn save_memo(c: &Config, mut m: Memo, body: &str, attach: &[PathBuf], dry: bool)
         m.host,
         m.title
     );
-    let folder = if secret {
+    let folder = if let Some(owner) = &m.personal {
+        format!("inbox/{PERSONAL_DIR}/{owner}")
+    } else if secret {
         format!("inbox/{PRIVATE_DIR}")
     } else {
         "inbox".to_owned()
@@ -1564,6 +1605,7 @@ fn execute(args: Cli) -> Result<Value> {
         } else {
             memo_conflict(MemoShape {
                 private: *private,
+                personal: false,
                 external: origin == "external",
                 project: project.is_some(),
                 topic: topic.is_some(),
@@ -1711,6 +1753,7 @@ fn execute(args: Cli) -> Result<Value> {
                         project,
                         held,
                         editor,
+                        personal: None,
                         title,
                         attachments: vec![],
                         stored: None,

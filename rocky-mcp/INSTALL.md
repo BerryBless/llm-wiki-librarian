@@ -214,10 +214,12 @@ systemctl status wiki-rocky --no-pager
 ```sh
 sudo -u <사용자> -i wiki rocky token issue --person <이름>
 sudo -u <사용자> -i wiki rocky token issue --person <관리자 이름> --admin
-sudo -u <사용자> -i wiki rocky token issue --person <로컬 모델 에이전트 이름> --private-reader
+sudo -u <사용자> -i wiki rocky token issue --person <로컬 모델 에이전트 이름> --private-reader --owner <이름>
 ```
 
 비공개 폴더 본문은 `--private-reader` 토큰만 봅니다. 이 토큰은 로컬 모델 에이전트에만 발급합니다.
+
+`wiki_memo`의 `personal` 메모(개인 문서)는 올린 사람의 토큰만 읽습니다. 한 사람이 토큰을 여럿 가질 때(예: Claude Code용 `<이름>`, 로컬 모델용 `<로컬 모델 에이전트 이름>`) `--owner <이름>`으로 같은 소유자에 묶습니다. 생략하면 소유자는 `--person`과 같습니다. 이미 발급한 토큰은 `sudo -u <사용자> -i wiki rocky token owner --person <로컬 모델 에이전트 이름> --owner <이름>`으로 토큰을 바꾸지 않고 고칩니다. 개인 문서는 `--private-reader`가 있어도, 관리자여도 남의 것은 읽지 못합니다.
 
 토큰 명령은 반드시 1~3단계 계정(`<사용자>`)으로 실행합니다. 다른 계정에서 실행하면 그 계정의 설정을 보므로, 발급이 성공한 것처럼 보여도 서버에서는 401이 나옵니다. 목록과 끊기도 `sudo -u <사용자> -i wiki rocky token list`, `… revoke --person <이름>`으로 합니다.
 
