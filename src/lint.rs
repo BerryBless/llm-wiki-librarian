@@ -158,7 +158,7 @@ pub fn findings_from(c: &Config, db: &rusqlite::Connection) -> Result<Vec<Findin
         if p.status != "current" {
             continue;
         }
-        *lengths.entry(p.path.clone()).or_default() += p.body.chars().count() as u64;
+        *lengths.entry(p.path.clone()).or_default() += p.counted_chars();
         if c.denies_body(&p.path) {
             continue;
         }

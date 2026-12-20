@@ -201,6 +201,25 @@ pub fn sources(path: &str, text: &str) -> Vec<String> {
     links
 }
 
+impl Paragraph {
+    pub fn counted_chars(&self) -> u64 {
+        if self.unmarked && self.body.lines().all(|line| self.source_item(line)) {
+            0
+        } else {
+            self.body.chars().count() as u64
+        }
+    }
+
+    fn source_item(&self, line: &str) -> bool {
+        line.trim_end().strip_prefix("- ").is_some_and(|item| {
+            catalog::LINKS
+                .find(item)
+                .is_some_and(|link| link.range() == (0..item.len()))
+                && !sources(&self.path, item).is_empty()
+        })
+    }
+}
+
 fn located(path: &str, text: &str) -> Vec<Located> {
     let mut result = Vec::new();
     let mut lines = Vec::new();
