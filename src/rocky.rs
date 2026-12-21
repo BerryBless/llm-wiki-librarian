@@ -94,7 +94,10 @@ pub enum TokenAction {
     Issue {
         #[arg(long)]
         person: String,
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "비공개와 모든 사람의 개인 문서까지 읽고 관리 도구를 쓰는 토큰. 클라우드 모델에 넣지 않습니다"
+        )]
         admin: bool,
         #[arg(
             long,
@@ -366,7 +369,7 @@ impl OfflineScope {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct OfflineExportRequest {
     #[schemars(
-        description = "내려받을 범위: wiki(기본, wiki/ 전체+index.md+log.md, 비공개 폴더는 비공개 읽기 토큰일 때만), public(공개 wiki/+index.md+log.md만), full(wiki/+raw/ 텍스트 원자료+index.md+log.md). never_send·숨긴 문서·민감정보 패턴 파일은 항상 제외됩니다"
+        description = "내려받을 범위: wiki(기본, wiki/ 전체+index.md+log.md, 비공개 폴더는 비공개 읽기 토큰이나 관리자 토큰일 때만), public(공개 wiki/+index.md+log.md만), full(wiki/+raw/ 텍스트 원자료+index.md+log.md). never_send·숨긴 문서·민감정보 패턴 파일은 항상 제외됩니다"
     )]
     scope: Option<OfflineScope>,
 }
@@ -522,20 +525,7 @@ impl Librarian {
         }
         let history = history.unwrap_or(false);
         let person = person_of(&parts)?;
-        blocking(
-            move || {
-                ask(
-                    person.name,
-                    person.owner,
-                    person.private_reader,
-                    question,
-                    history,
-                    limit,
-                )
-            },
-            Fix::Ask,
-        )
-        .await
+        blocking(move || ask(person, question, history, limit), Fix::Ask).await
     }
 
     #[tool(
@@ -571,7 +561,7 @@ impl Librarian {
 
     #[tool(
         name = "wiki_offline_export",
-        description = "오프라인에서 쓸 위키 스냅샷(.tar)을 내려받습니다. scope는 wiki(기본, 비공개 폴더는 비공개 읽기 토큰일 때만), public(공개 문서만), full(wiki/+raw/ 텍스트 원자료) 가운데 고릅니다. 2MB 이하면 tar+base64로 바로 돌려주고, 넘으면 같은 Bearer 토큰으로 내려받을 GET /export 경로를 돌려줍니다.",
+        description = "오프라인에서 쓸 위키 스냅샷(.tar)을 내려받습니다. scope는 wiki(기본, 비공개 폴더는 비공개 읽기 토큰이나 관리자 토큰일 때만), public(공개 문서만), full(wiki/+raw/ 텍스트 원자료) 가운데 고릅니다. 2MB 이하면 tar+base64로 바로 돌려주고, 넘으면 같은 Bearer 토큰으로 내려받을 GET /export 경로를 돌려줍니다.",
         annotations(read_only_hint = true)
     )]
     async fn wiki_offline_export(
@@ -581,11 +571,7 @@ impl Librarian {
     ) -> Result<CallToolResult, ErrorData> {
         let person = person_of(&parts)?;
         let scope = scope.unwrap_or(OfflineScope::Wiki);
-        blocking(
-            move || offline_export(scope, person.private_reader, person.owner),
-            Fix::Usage,
-        )
-        .await
+        blocking(move || offline_export(scope, person), Fix::Usage).await
     }
 
     #[tool(
@@ -643,11 +629,11 @@ impl Librarian {
         &self,
         Extension(parts): Extension<axum::http::request::Parts>,
     ) -> Result<CallToolResult, ErrorData> {
-        let reader = match admin_of(&parts) {
-            Ok(person) => person.private_reader,
+        let admin = match admin_of(&parts) {
+            Ok(person) => person,
             Err(refused) => return Ok(refused),
         };
-        blocking(move || conflicts(reader), Fix::Held).await
+        blocking(move || conflicts(admin), Fix::Held).await
     }
 
     #[tool(
@@ -695,17 +681,16 @@ impl ServerHandler for Librarian {
     }
 }
 
-fn ask(
-    person: String,
-    owner: String,
-    reveal_private: bool,
-    question: String,
-    history: bool,
-    limit: usize,
-) -> Result<Value> {
+fn reading_config(person: &Person) -> Result<Config> {
     let mut c = rocky_config()?;
-    c.reveal_private = reveal_private;
-    c.owner = Some(owner);
+    c.reveal_private = person.private_reader;
+    c.read_everything = person.admin;
+    c.owner = Some(person.owner.clone());
+    Ok(c)
+}
+
+fn ask(person: Person, question: String, history: bool, limit: usize) -> Result<Value> {
+    let c = reading_config(&person)?;
     let synonyms = synonyms()?;
     let hidden = disabled(&c.state)?.into_keys().collect();
     let result = catalog::ask(
@@ -725,7 +710,7 @@ fn ask(
     } else {
         metrics::rocky_ask(
             &c,
-            &person,
+            &person.name,
             result.as_ref().ok().is_some_and(|v| v["found"] == true),
         )
     };
@@ -1272,9 +1257,8 @@ fn applied_source(c: &Config, name: &str) -> Result<Option<String>> {
     Ok(None)
 }
 
-fn conflicts(reveal_private: bool) -> Result<Value> {
-    let mut c = rocky_config()?;
-    c.reveal_private = reveal_private;
+fn conflicts(admin: Person) -> Result<Value> {
+    let c = reading_config(&admin)?;
     let hidden = disabled(&c.state)?;
     let db = search::synchronize(&c)?;
     let paragraphs = db
@@ -1378,12 +1362,12 @@ fn offline_collect(
 
 fn build_offline_tar(
     scope: OfflineScope,
-    reveal_private: bool,
-    owner: String,
+    person: &Person,
 ) -> Result<(Vec<u8>, Vec<String>, usize)> {
-    let mut c = rocky_config()?;
-    c.reveal_private = reveal_private && !matches!(scope, OfflineScope::Public);
-    c.owner = (!matches!(scope, OfflineScope::Public)).then_some(owner);
+    let c = match scope {
+        OfflineScope::Public => rocky_config()?,
+        OfflineScope::Wiki | OfflineScope::Full => reading_config(person)?,
+    };
     let hidden = disabled(&c.state)?;
     let mut candidates = BTreeSet::new();
     for top in ["index.md", "log.md", "SCHEMA.md", "AGENTS.md"] {
@@ -1461,9 +1445,9 @@ fn offline_filename(scope: OfflineScope) -> String {
     )
 }
 
-fn offline_export(scope: OfflineScope, reveal_private: bool, owner: String) -> Result<Value> {
+fn offline_export(scope: OfflineScope, person: Person) -> Result<Value> {
     use base64::Engine;
-    let (tar_bytes, files, excluded) = build_offline_tar(scope, reveal_private, owner)?;
+    let (tar_bytes, files, excluded) = build_offline_tar(scope, &person)?;
     let sha256 = format!("{:x}", Sha256::digest(&tar_bytes));
     let filename = offline_filename(scope);
     let download_path = format!("/export?scope={}", scope.as_str());
@@ -1502,10 +1486,7 @@ async fn export_http(
     axum::extract::Query(query): axum::extract::Query<ExportQuery>,
 ) -> axum::response::Response {
     let scope = query.scope.unwrap_or(OfflineScope::Wiki);
-    let built = tokio::task::spawn_blocking(move || {
-        build_offline_tar(scope, person.private_reader, person.owner)
-    })
-    .await;
+    let built = tokio::task::spawn_blocking(move || build_offline_tar(scope, &person)).await;
     match built {
         Ok(Ok((tar_bytes, files, _))) => {
             let sha256 = format!("{:x}", Sha256::digest(&tar_bytes));

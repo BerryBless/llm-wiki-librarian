@@ -177,6 +177,7 @@ fn cases(c: &Config, temp: &Path, fixtures: &[Fixture], show_responses: bool) ->
             sent: Default::default(),
             max_file_bytes: c.max_file_bytes,
             reveal_private: false,
+            read_everything: false,
             owner: None,
             held_days: None,
             max_topic_chars: c.max_topic_chars,

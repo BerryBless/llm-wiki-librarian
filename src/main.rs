@@ -375,6 +375,7 @@ struct Round {
 
 struct Config {
     reveal_private: bool,
+    read_everything: bool,
     owner: Option<String>,
     held_days: Option<u64>,
     report: Option<report::Report>,
@@ -425,7 +426,8 @@ impl Config {
             .is_some_and(|mine| mine.to_lowercase() == owner)
     }
     fn hides(&self, path: &str) -> bool {
-        personal_owner(Path::new(path)).is_some_and(|owner| !self.owns(&owner))
+        !self.read_everything
+            && personal_owner(Path::new(path)).is_some_and(|owner| !self.owns(&owner))
     }
     fn save_usage(&self, command: &str) -> Result<()> {
         if self.sent.borrow().is_empty() && self.usage.borrow().is_empty() {
@@ -450,7 +452,7 @@ impl Config {
             Some(owner) => self.owns(&owner),
             None => self.reveal_private,
         };
-        (!revealed && self.private_path(Path::new(path)))
+        (!self.read_everything && !revealed && self.private_path(Path::new(path)))
             || self
                 .never_send
                 .iter()
@@ -814,6 +816,7 @@ fn config(cmd: &Cmd) -> Result<Config> {
         private_folder,
         max_file_bytes: limit("max_file_bytes", 1_048_576, 0)?,
         reveal_private: false,
+        read_everything: false,
         owner: None,
         held_days: limits
             .and_then(|v| v.get("held_days"))
