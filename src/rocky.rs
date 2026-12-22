@@ -1054,7 +1054,13 @@ fn receipt_state(person: String, owner: String, receipt: String) -> Result<Value
     let found = search::replacements(&c, std::slice::from_ref(&receipt))?
         .pop()
         .context("접수 번호 조회 결과가 없습니다")?;
-    match memo_path(&c, &name, &owner)? {
+    let memo = memo_path(&c, &name, &owner);
+    let source = if memo.is_none() || matches!(found.target, search::Target::Missing) {
+        raw_source(&c, &name, &found.target)?
+    } else {
+        None
+    };
+    match memo.or_else(|| source.as_ref().map(|s| c.wiki.join(s))) {
         Some(path) if header_host(&path)?.is_some_and(|host| host != person) => {
             return Err(not_own());
         }
@@ -1092,7 +1098,7 @@ fn receipt_state(person: String, owner: String, receipt: String) -> Result<Value
                 .collect::<Vec<_>>(),
         }),
         search::Target::Superseded => json!({"receipt": receipt, "state": "superseded"}),
-        search::Target::Missing if let Some(source) = applied_source(&c, &name)? => {
+        search::Target::Missing if let Some(source) = source => {
             json!({"receipt": receipt, "state": "installed", "paragraphs": [], "source": source})
         }
         search::Target::Missing => {
@@ -1201,23 +1207,42 @@ fn proposals() -> Result<Value> {
     Ok(json!({"held": items}))
 }
 
-fn memo_path(c: &Config, name: &str, owner: &str) -> Result<Option<PathBuf>> {
+fn memo_path(c: &Config, name: &str, owner: &str) -> Option<PathBuf> {
     let personal = c
         .wiki
         .join(format!("inbox/{PERSONAL_DIR}/{owner}"))
         .join(name);
     if personal.is_file() {
-        return Ok(Some(personal));
+        return Some(personal);
     }
     for dir in ["inbox/보류".to_owned(), "inbox".to_owned()] {
         for dir in [format!("{dir}/{PRIVATE_DIR}"), dir.clone()] {
             let path = c.wiki.join(&dir).join(name);
             if path.is_file() {
-                return Ok(Some(path));
+                return Some(path);
             }
         }
     }
-    Ok(applied_source(c, name)?.map(|source| c.wiki.join(source)))
+    None
+}
+
+fn raw_source(c: &Config, name: &str, target: &search::Target) -> Result<Option<String>> {
+    if let search::Target::Current(paragraphs) = target
+        && let Some(source) = paragraphs.iter().flat_map(|p| &p.sources).find(|s| {
+            s.starts_with("raw/")
+                && !s.split('/').any(|part| part == "첨부")
+                && Path::new(s.as_str()).file_name().and_then(|f| f.to_str()) == Some(name)
+                && plain_file(c, s)
+        })
+    {
+        return Ok(Some(source.clone()));
+    }
+    applied_source(c, name)
+}
+
+fn plain_file(c: &Config, source: &str) -> bool {
+    let path = c.wiki.join(source);
+    path.is_file() && catalog::plain_path(&c.wiki, &path).is_ok()
 }
 
 pub(super) fn header_host(path: &Path) -> Result<Option<String>> {
@@ -1250,6 +1275,21 @@ fn applied_source(c: &Config, name: &str) -> Result<Option<String>> {
     let raw = c.wiki.join("raw");
     if !raw.try_exists()? {
         return Ok(None);
+    }
+    let filed = name
+        .get(..9)
+        .and_then(|prefix| prefix.strip_suffix('-'))
+        .filter(|day| day.bytes().all(|b| b.is_ascii_digit()));
+    if let Some(day) = filed {
+        let day = format!("{}-{}-{}", &day[..4], &day[4..6], &day[6..]);
+        for source in [
+            format!("raw/{day}/{name}"),
+            format!("raw/{day}/{PRIVATE_DIR}/{name}"),
+        ] {
+            if plain_file(c, &source) {
+                return Ok(Some(source));
+            }
+        }
     }
     let mut todo = vec![raw];
     while let Some(dir) = todo.pop() {
@@ -1630,4 +1670,72 @@ fn serve(
         }
         Ok(json!({"stopped": true, "address": address.to_string()}))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(c: &Config, name: &str) {
+        let path = c.wiki.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "---\n제목: 메모\n호스트: alice\n---\n본문\n").unwrap();
+    }
+
+    fn current(source: &str) -> search::Target {
+        search::Target::Current(vec![paragraph::Paragraph {
+            sources: vec![source.to_owned()],
+            ..Default::default()
+        }])
+    }
+
+    #[test]
+    fn applied_source_checks_the_filed_day_then_walks_raw() {
+        let c = test_config("applied-source");
+        let found = |name: &str| applied_source(&c, name).unwrap();
+        write(&c, "raw/2026-12-20/20261220-101500123456789-alice-day.md");
+        write(&c, "raw/2026-12-20/비공개/20261220-101500123456789-alice-private.md");
+        write(&c, "raw/2026-12-21/20261220-101500123456789-alice-late.md");
+        write(&c, "raw/2026-12-18/custom-123-alice-legacy.md");
+        write(&c, "raw/2026-12-20/첨부/sub/20261220-101500123456789-alice-attached.md");
+        assert_eq!(
+            found("20261220-101500123456789-alice-day.md").as_deref(),
+            Some("raw/2026-12-20/20261220-101500123456789-alice-day.md")
+        );
+        assert_eq!(
+            found("20261220-101500123456789-alice-private.md").as_deref(),
+            Some("raw/2026-12-20/비공개/20261220-101500123456789-alice-private.md")
+        );
+        assert_eq!(
+            found("20261220-101500123456789-alice-late.md").as_deref(),
+            Some("raw/2026-12-21/20261220-101500123456789-alice-late.md")
+        );
+        assert_eq!(
+            found("custom-123-alice-legacy.md").as_deref(),
+            Some("raw/2026-12-18/custom-123-alice-legacy.md")
+        );
+        assert_eq!(found("20261220-101500123456789-alice-attached.md"), None);
+        assert_eq!(found("20261220-101500123456789-alice-none.md"), None);
+    }
+
+    #[test]
+    fn raw_source_uses_paragraph_sources_but_never_attachments() {
+        let c = test_config("raw-source");
+        let name = "20261220-101500123456789-alice-helm.md";
+        write(&c, &format!("raw/2026-12-22/{name}"));
+        write(&c, &format!("raw/2026-12-20/첨부/sub/{name}"));
+        let source = |s: &str| raw_source(&c, name, &current(s)).unwrap();
+        assert_eq!(
+            source(&format!("raw/2026-12-22/{name}")).as_deref(),
+            Some(format!("raw/2026-12-22/{name}").as_str())
+        );
+        assert_eq!(
+            source(&format!("raw/2026-12-20/첨부/sub/{name}")).as_deref(),
+            Some(format!("raw/2026-12-22/{name}").as_str())
+        );
+        assert_eq!(
+            source(&format!("raw/2026-12-21/{name}")).as_deref(),
+            Some(format!("raw/2026-12-22/{name}").as_str())
+        );
+    }
 }
