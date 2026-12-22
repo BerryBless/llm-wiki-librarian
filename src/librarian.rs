@@ -856,7 +856,12 @@ fn process(c: &Config, p: &Path, sig: &service::Signature, r: &mut Round) -> Res
                     }
                 }
             }
-            Some(summary)
+            let ids = targets
+                .iter()
+                .map(|old| old.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            Some(format!("{} (대상: {ids})", summary.trim()))
         }
         Decision::New => None,
     };
@@ -940,11 +945,13 @@ fn process(c: &Config, p: &Path, sig: &service::Signature, r: &mut Round) -> Res
         &target,
     )?;
     let mut replaces = BTreeMap::<String, Vec<String>>::new();
-    for old in &targets {
-        replaces
-            .entry(old.path.clone())
-            .or_default()
-            .push(old.id.clone());
+    if !declared.is_empty() {
+        for old in &targets {
+            replaces
+                .entry(old.path.clone())
+                .or_default()
+                .push(old.id.clone());
+        }
     }
     let edit = PendingEdit {
         inbox: catalog::relative(&c.wiki, p)?,

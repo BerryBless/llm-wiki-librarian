@@ -559,7 +559,11 @@ fn judge(c: &Config, f: &Fixture, topic: &str, before: &str) -> Result<(bool, St
                 && new.status == "current"
                 && match f.group {
                     Group::New => old.status == "current",
-                    Group::Conflict => old.replaced_by.as_ref() == Some(&new.id),
+                    Group::Conflict => {
+                        old.status == "current"
+                            && old.replaced_by.is_none()
+                            && new.conflict.as_deref().is_some_and(|s| s.contains(&old.id))
+                    }
                     _ => false,
                 }
         })
