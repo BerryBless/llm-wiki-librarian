@@ -1220,7 +1220,7 @@ fn memo_path(c: &Config, name: &str, owner: &str) -> Result<Option<PathBuf>> {
     Ok(applied_source(c, name)?.map(|source| c.wiki.join(source)))
 }
 
-fn header_host(path: &Path) -> Result<Option<String>> {
+pub(super) fn header_host(path: &Path) -> Result<Option<String>> {
     storage::plain(path)?;
     let text = fs::read_to_string(path)?;
     let Some(fields) = catalog::HEADER
@@ -1233,6 +1233,17 @@ fn header_host(path: &Path) -> Result<Option<String>> {
         .iter()
         .find_map(|key| fields.get(*key).and_then(serde_yaml::Value::as_str))
         .map(str::to_owned))
+}
+
+pub(super) fn owner_of(state: &Path, person: &str) -> Result<String> {
+    Ok(load(state)?
+        .get(person)
+        .map_or(person, |h| h.owner_of(person))
+        .to_owned())
+}
+
+pub(super) fn is_admin(state: &Path, person: &str) -> Result<bool> {
+    Ok(load(state)?.get(person).is_some_and(|h| h.admin))
 }
 
 fn applied_source(c: &Config, name: &str) -> Result<Option<String>> {

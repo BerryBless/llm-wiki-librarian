@@ -714,6 +714,11 @@ fn process(c: &Config, p: &Path, sig: &service::Signature, r: &mut Round) -> Res
         );
     }
     let mut targets = search::replaced(found);
+    if !declared.is_empty()
+        && let Some(reason) = foreign_targets(c, &memo, &targets)?
+    {
+        return hold(c, p, &reason, r);
+    }
     if c.report.is_some() && project.is_none() {
         project = targets.first().and_then(|p| p.project.clone());
     }
@@ -982,6 +987,42 @@ fn title_problem(title: &str) -> String {
     }
 }
 
+fn author_host(c: &Config, para: &paragraph::Paragraph) -> Result<Option<String>> {
+    let Some(source) = para.sources.last() else {
+        return Ok(None);
+    };
+    let file = c.wiki.join(source);
+    if !file.try_exists()? {
+        return Ok(None);
+    }
+    rocky::header_host(&file)
+}
+
+fn foreign_targets(
+    c: &Config,
+    memo: &catalog::InboxMemo,
+    targets: &[paragraph::Paragraph],
+) -> Result<Option<String>> {
+    let requester = memo.header().map(|m| m.host.as_str()).unwrap_or_default();
+    if requester == "wiki-editor" || rocky::is_admin(&c.state, requester)? {
+        return Ok(None);
+    }
+    let owner = rocky::owner_of(&c.state, requester)?;
+    for old in targets {
+        let author = author_host(c, old)?
+            .map(|host| rocky::owner_of(&c.state, &host))
+            .transpose()?;
+        if author.as_deref() != Some(owner.as_str()) {
+            return Ok(Some(format!(
+                "다른 사람이 올린 문단은 철회·대체할 수 없습니다 · {} ({}) · 본인이 올린 문단만 고칠 수 있습니다. 관리자에게 요청하십시오",
+                old.id,
+                catalog::display_path(&old.path)
+            )));
+        }
+    }
+    Ok(None)
+}
+
 fn retract(
     c: &Config,
     p: &Path,
@@ -997,6 +1038,9 @@ fn retract(
         .any(|old| c.denies_body(&old.path) || c.private_path(Path::new(&old.path)))
     {
         return hold(c, p, "보호 문서의 문단은 철회할 수 없습니다", r);
+    }
+    if let Some(reason) = foreign_targets(c, memo, &targets)? {
+        return hold(c, p, &reason, r);
     }
     let text = memo.text();
     service::check(c, true)?;
