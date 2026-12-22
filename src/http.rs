@@ -199,7 +199,7 @@ impl Connection {
                 json!({"model":self.model,"messages":[{"role":"user","content":format!("{system}\n{data}")}],"stream":false,"response_format":{"type":"json_schema","json_schema":{"name":"reply","strict":true,"schema":task.schema()}}})
             }
             Protocol::Anthropic { effort } => {
-                json!({"model":self.model,"max_tokens":4096,"system":system,"messages":[{"role":"user","content":data.to_string()}],"output_config":{"effort":effort,"format":{"type":"json_schema","schema":task.schema()}}})
+                json!({"model":self.model,"max_tokens":4096,"system":[{"type":"text","text":system,"cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":[{"type":"text","text":data.to_string(),"cache_control":{"type":"ephemeral"}}]}],"output_config":{"effort":effort,"format":{"type":"json_schema","schema":task.schema()}}})
             }
         };
         let agent: ureq::Agent = ureq::Agent::config_builder()
