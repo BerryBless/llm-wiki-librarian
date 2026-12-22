@@ -2,6 +2,7 @@ use super::*;
 use percent_encoding::percent_decode_str;
 use rusqlite::OptionalExtension;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 pub fn relative(root: &Path, p: &Path) -> Result<String> {
     Ok(p.strip_prefix(root)?
@@ -174,6 +175,15 @@ pub fn held(c: &Config, requested: Option<&str>) -> Result<Value> {
             }
         }
     }
+    let listing = match (&c.live, requested) {
+        (Some(live), None) => held_listing(c, &dir, &names).map(|key| (live, key)),
+        _ => None,
+    };
+    if let Some((live, key)) = &listing
+        && let Some(list) = live.held.find(key)
+    {
+        return Ok(list);
+    }
     let mut list = Vec::new();
     for name in names {
         let path = dir.join(&name);
@@ -253,7 +263,28 @@ pub fn held(c: &Config, requested: Option<&str>) -> Result<Value> {
         "공개할 수 없는 보류 메모입니다. wiki held 목록을 확인하십시오"
     );
     list.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    Ok(json!({"version":1,"held":list.into_iter().map(|(_,_,item)| item).collect::<Vec<_>>()}))
+    let list =
+        json!({"version":1,"held":list.into_iter().map(|(_,_,item)| item).collect::<Vec<_>>()});
+    if let Some((live, key)) = listing {
+        live.held.keep(key, list.clone());
+    }
+    Ok(list)
+}
+
+fn held_listing(c: &Config, dir: &Path, names: &[String]) -> Option<String> {
+    let now = std::time::SystemTime::now();
+    let mut key = format!("{} {}", dir.display(), c.reader_key());
+    for name in names {
+        let memo = dir.join(name);
+        let (seen, settled) = live::glance(&memo, now).ok()??;
+        key.push_str(&format!("\n{name:?} {seen}"));
+        match live::glance(&memo.with_added_extension("reason"), now).ok()? {
+            Some((seen, true)) if settled => key.push_str(&format!(" {seen}")),
+            None if settled => {}
+            _ => return None,
+        }
+    }
+    Some(key)
 }
 
 pub struct InboxMemo {
@@ -434,7 +465,7 @@ impl Documents {
         })
     }
     fn search(
-        db: &rusqlite::Connection,
+        db: &search::Db,
         c: &Config,
         queries: &[String],
         history: bool,
@@ -446,6 +477,7 @@ impl Documents {
             .iter()
             .map(|query| search::lookup(db, c, query, history, limit))
             .collect::<Result<Vec<_>>>()?;
+        let mut root_checked = false;
         for m in matches.into_iter().flatten() {
             if taken.len() >= limit
                 || !taken.insert((m.paragraph.path.clone(), m.paragraph.id.clone()))
@@ -453,17 +485,25 @@ impl Documents {
                 continue;
             }
             let name = &m.paragraph.path;
-            let path = c.wiki.join(name);
             ensure!(name.starts_with("wiki/"), "주제 경로 오류");
-            plain_path(&c.wiki, &path)?;
-            if !storage::text_file(&path)? {
-                continue;
+            if db.listed(name) {
+                if !root_checked {
+                    storage::plain(&c.wiki)?;
+                    root_checked = true;
+                }
+            } else {
+                let path = c.wiki.join(name);
+                plain_path(&c.wiki, &path)?;
+                if !storage::text_file(&path)? {
+                    continue;
+                }
             }
             if c.denies_body(name) {
                 fragments.push(Fragment::Title {
                     path: name.to_owned(),
                     title: db
-                        .query_row("SELECT title FROM files WHERE path=?", [name], |r| r.get(0))?,
+                        .prepare_cached("SELECT title FROM files WHERE path=?")?
+                        .query_row([name], |r| r.get(0))?,
                     nearest: m.paragraph,
                 });
             } else {
@@ -719,19 +759,30 @@ pub fn ask(
         Some(s) => search::predecessors(&db, s.disabled)?,
         None => BTreeSet::new(),
     };
-    let hidden_sources = match strict {
-        Some(s) => {
+    let hidden_sources = |db: &search::Db| -> Result<Arc<BTreeSet<String>>> {
+        let Some(s) = strict else {
+            return Ok(Arc::default());
+        };
+        let find = || -> Result<Arc<BTreeSet<String>>> {
             let mut targets = s.disabled.clone();
             targets.extend(older.iter().cloned());
             let paths = db
-                .prepare("SELECT path FROM files")?
+                .prepare_cached("SELECT path FROM files")?
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             targets.extend(paths.into_iter().filter(|p| c.denies_body(p)));
-            search::sources_of(&db, &targets)?
+            Ok(Arc::new(search::sources_of(db, &targets)?))
+        };
+        match &c.live {
+            Some(live) => db.remembered(
+                &live.hidden_sources,
+                format!("{} {} {:?}", db.mark(), c.reader_key(), s.disabled),
+                find,
+            ),
+            None => find(),
         }
-        None => BTreeSet::new(),
     };
+    let asked = strict.map(|s| search::Concepts::new(q, s.synonyms));
     for f in docs.0 {
         let hidden = strict.is_some_and(|s| match &f {
             Fragment::Title { path, .. } => s.disabled.contains(path),
@@ -748,29 +799,25 @@ pub fn ask(
             items.push((f, None, false));
             continue;
         };
-        let Some(Strict { synonyms, .. }) = strict.filter(|_| !by_id) else {
+        let Some(asked) = asked.as_ref().filter(|_| !by_id) else {
             items.push((Fragment::Body(m), None, false));
             continue;
         };
         let title: Option<String> = db
-            .query_row(
-                "SELECT title FROM files WHERE path=?",
-                [&m.paragraph.path],
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT title FROM files WHERE path=?")?
+            .query_row([&m.paragraph.path], |r| r.get(0))
             .optional()?
             .flatten();
         let p = &m.paragraph;
         let location =
             Path::new(p.path.strip_prefix("wiki/").unwrap_or(&p.path)).with_extension("");
-        let words = search::terms(&format!(
+        let coverage = asked.coverage(&format!(
             "{} {} {} {}",
             location.to_string_lossy(),
             title.unwrap_or_default(),
             p.heading,
             p.body
         ));
-        let coverage = search::coverage(q, synonyms, &words);
         if coverage.strong() {
             if strong_count < limit {
                 strong_count += 1;
@@ -837,6 +884,7 @@ pub fn ask(
     if !answer && c.scope.is_none() && !by_id && (strict.is_none() || paragraphs.is_empty()) {
         let (hits, skipped) = search::raw_lookup(&mut db, c, &query, limit)?;
         raw_excluded = skipped;
+        let hidden_sources = hidden_sources(&db)?;
         let mut budget = c.ask_chars;
         for hit in hits {
             if hidden_sources.contains(&hit.path) {

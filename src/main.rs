@@ -31,6 +31,7 @@ mod report_notes;
 use remedy::{Fix, problem};
 mod librarian;
 mod lint;
+mod live;
 mod protect;
 mod references;
 mod rocky;
@@ -386,7 +387,9 @@ struct Round {
     purge_failed: Vec<Value>,
 }
 
+#[derive(Clone)]
 struct Config {
+    live: Option<std::sync::Arc<live::Live>>,
     reveal_private: bool,
     read_everything: bool,
     owner: Option<String>,
@@ -437,6 +440,19 @@ impl Config {
         self.owner
             .as_deref()
             .is_some_and(|mine| mine.to_lowercase() == owner)
+    }
+    fn reader_key(&self) -> String {
+        format!(
+            "{} {} {:?} {:?} {:?}",
+            self.reveal_private,
+            self.read_everything,
+            self.owner,
+            self.private_folder,
+            self.never_send
+                .iter()
+                .map(glob::Pattern::as_str)
+                .collect::<Vec<_>>()
+        )
     }
     fn hides(&self, path: &str) -> bool {
         !self.read_everything
@@ -801,6 +817,7 @@ fn config(cmd: &Cmd) -> Result<Config> {
         "limits.external_topic에는 파일명으로 쓸 수 있는 wiki/ 아래 .md 경로를 적으십시오"
     );
     let mut config = Config {
+        live: None,
         report: None,
         has_remote_ask,
         external_topic,
@@ -855,14 +872,21 @@ fn config(cmd: &Cmd) -> Result<Config> {
     }
     config.report = report::read(&doc, &config)?;
     ensure!(
-        (config.wiki.join("wiki").is_dir() && config.wiki.join("index.md").is_file())
+        vault_present(&config.wiki)
             || (matches!(
                 cmd,
                 Cmd::Protect { .. } | Cmd::Run { .. } | Cmd::Serve { .. }
             ) && config.state.join("protect/manifest.json").try_exists()?),
-        "wiki_dir에 wiki 폴더와 index.md가 필요합니다"
+        VAULT_MISSING
     );
     Ok(config)
+}
+
+const VAULT_MISSING: &str = "wiki_dir에 wiki 폴더와 index.md가 필요합니다";
+
+fn vault_present(wiki: &Path) -> bool {
+    let kind = |name: &str| live::stamp(&wiki.join(name)).ok().flatten().map(|s| s.dir);
+    kind("wiki") == Some(true) && kind("index.md") == Some(false)
 }
 
 fn kst() -> chrono::DateTime<FixedOffset> {
@@ -1971,6 +1995,7 @@ fn test_config(name: &str) -> Config {
     fs::write(vault.join("index.md"), "# 위키 색인\n").unwrap();
     let wiki = vault.canonicalize().unwrap();
     Config {
+        live: None,
         reveal_private: false,
         read_everything: false,
         owner: None,

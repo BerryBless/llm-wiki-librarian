@@ -16,7 +16,7 @@ use rmcp::{
 use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
@@ -284,24 +284,58 @@ struct Person {
     private_reader: bool,
 }
 
-fn holder_of(state: &Path, header: Option<&str>) -> Result<Option<Person>> {
-    let Some(token) = header
-        .and_then(|h| h.split_once(' '))
-        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-        .map(|(_, token)| token)
-    else {
-        return Ok(None);
-    };
-    let wanted = digest(token.trim());
-    Ok(load(state)?
-        .into_iter()
-        .find(|(_, h)| h.sha256 == wanted)
-        .map(|(name, h)| Person {
-            owner: h.owner_of(&name).to_owned(),
-            name,
-            admin: h.admin,
-            private_reader: h.private_reader,
-        }))
+#[derive(Default)]
+struct Shared {
+    state: PathBuf,
+    live: Arc<live::Live>,
+    people: live::Watched<Arc<HashMap<String, Person>>>,
+    settings: live::Watched<Config>,
+    synonyms: live::Watched<Arc<Vec<BTreeSet<String>>>>,
+    hidden: live::Watched<Arc<BTreeSet<String>>>,
+}
+
+impl Shared {
+    fn person(&self, header: Option<&str>) -> Result<Option<Person>> {
+        let Some(token) = header
+            .and_then(|h| h.split_once(' '))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+            .map(|(_, token)| token)
+        else {
+            return Ok(None);
+        };
+        let people = self.people.get(&tokens_path(&self.state), || {
+            let mut people = HashMap::new();
+            for (name, h) in load(&self.state)? {
+                let person = Person {
+                    owner: h.owner_of(&name).to_owned(),
+                    name,
+                    admin: h.admin,
+                    private_reader: h.private_reader,
+                };
+                people.entry(h.sha256).or_insert(person);
+            }
+            Ok(Arc::new(people))
+        })?;
+        Ok(people.get(&digest(token.trim())).cloned())
+    }
+
+    fn config(&self) -> Result<Config> {
+        let mut c = self.settings.get(&config_path()?, rocky_config)?;
+        ensure!(vault_present(&c.wiki), VAULT_MISSING);
+        c.live = Some(self.live.clone());
+        Ok(c)
+    }
+
+    fn synonyms(&self) -> Result<Arc<Vec<BTreeSet<String>>>> {
+        self.synonyms
+            .get(&synonyms_path()?, || synonyms().map(Arc::new))
+    }
+
+    fn hidden(&self, c: &Config) -> Result<Arc<BTreeSet<String>>> {
+        self.hidden.get(&disabled_path(&c.state), || {
+            Ok(Arc::new(disabled(&c.state)?.into_keys().collect()))
+        })
+    }
 }
 
 const ADMIN_TOOLS: [&str; 5] = [
@@ -498,7 +532,9 @@ async fn blocking(
 }
 
 #[derive(Clone)]
-struct Librarian;
+struct Librarian {
+    shared: Arc<Shared>,
+}
 
 #[tool_router]
 impl Librarian {
@@ -525,7 +561,12 @@ impl Librarian {
         }
         let history = history.unwrap_or(false);
         let person = person_of(&parts)?;
-        blocking(move || ask(person, question, history, limit), Fix::Ask).await
+        let shared = self.shared.clone();
+        blocking(
+            move || ask(&shared, person, question, history, limit),
+            Fix::Ask,
+        )
+        .await
     }
 
     #[tool(
@@ -552,8 +593,9 @@ impl Librarian {
         Parameters(ReceiptRequest { receipt }): Parameters<ReceiptRequest>,
     ) -> Result<CallToolResult, ErrorData> {
         let person = person_of(&parts)?;
+        let shared = self.shared.clone();
         blocking(
-            move || receipt_state(person.name, person.owner, receipt),
+            move || receipt_state(&shared, person.name, person.owner, receipt),
             Fix::Usage,
         )
         .await
@@ -617,7 +659,8 @@ impl Librarian {
         if let Err(refused) = admin_of(&parts) {
             return Ok(refused);
         }
-        blocking(proposals, Fix::Held).await
+        let shared = self.shared.clone();
+        blocking(move || proposals(&shared), Fix::Held).await
     }
 
     #[tool(
@@ -633,7 +676,8 @@ impl Librarian {
             Ok(person) => person,
             Err(refused) => return Ok(refused),
         };
-        blocking(move || conflicts(admin), Fix::Held).await
+        let shared = self.shared.clone();
+        blocking(move || conflicts(&shared, admin), Fix::Held).await
     }
 
     #[tool(
@@ -681,18 +725,23 @@ impl ServerHandler for Librarian {
     }
 }
 
-fn reading_config(person: &Person) -> Result<Config> {
-    let mut c = rocky_config()?;
+fn reading(mut c: Config, person: &Person) -> Config {
     c.reveal_private = person.private_reader;
     c.read_everything = person.admin;
     c.owner = Some(person.owner.clone());
-    Ok(c)
+    c
 }
 
-fn ask(person: Person, question: String, history: bool, limit: usize) -> Result<Value> {
-    let c = reading_config(&person)?;
-    let synonyms = synonyms()?;
-    let hidden = disabled(&c.state)?.into_keys().collect();
+fn ask(
+    shared: &Shared,
+    person: Person,
+    question: String,
+    history: bool,
+    limit: usize,
+) -> Result<Value> {
+    let c = reading(shared.config()?, &person);
+    let synonyms = shared.synonyms()?;
+    let hidden = shared.hidden(&c)?;
     let result = catalog::ask(
         &c,
         &question,
@@ -771,8 +820,12 @@ fn unrecorded(e: &anyhow::Error) -> String {
     format!("사용 기록을 남기지 못했습니다: {e:#}. 결과는 정상이니 다시 보내지 마십시오")
 }
 
+fn synonyms_path() -> Result<PathBuf> {
+    Ok(config_path()?.with_file_name("synonyms.json"))
+}
+
 fn synonyms() -> Result<Vec<BTreeSet<String>>> {
-    let path = config_path()?.with_file_name("synonyms.json");
+    let path = synonyms_path()?;
     let groups: Vec<Vec<String>> = match fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| {
             remedy::advised(
@@ -1037,7 +1090,7 @@ fn write_attachments(dir: &Path, list: Vec<Attachment>) -> Result<Vec<PathBuf>> 
     Ok(paths)
 }
 
-fn receipt_state(person: String, owner: String, receipt: String) -> Result<Value> {
+fn receipt_state(shared: &Shared, person: String, owner: String, receipt: String) -> Result<Value> {
     let name = receipt.rsplit('/').next().unwrap_or_default().to_owned();
     let not_own = || {
         remedy::advised(
@@ -1049,7 +1102,7 @@ fn receipt_state(person: String, owner: String, receipt: String) -> Result<Value
     if !name.ends_with(".md") || name.splitn(4, '-').nth(2) != Some(person.as_str()) {
         return Err(not_own());
     }
-    let mut c = rocky_config()?;
+    let mut c = shared.config()?;
     c.owner = Some(owner.clone());
     let found = search::replacements(&c, std::slice::from_ref(&receipt))?
         .pop()
@@ -1190,8 +1243,8 @@ fn enable(target: String) -> Result<Value> {
     Ok(disabled_value(&list))
 }
 
-fn proposals() -> Result<Value> {
-    let c = rocky_config()?;
+fn proposals(shared: &Shared) -> Result<Value> {
+    let c = shared.config()?;
     let held = catalog::held(&c, None)?;
     let items = held["held"]
         .as_array()
@@ -1308,26 +1361,30 @@ fn applied_source(c: &Config, name: &str) -> Result<Option<String>> {
     Ok(None)
 }
 
-fn conflicts(admin: Person) -> Result<Value> {
-    let c = reading_config(&admin)?;
-    let hidden = disabled(&c.state)?;
+fn conflicts(shared: &Shared, admin: Person) -> Result<Value> {
+    let c = reading(shared.config()?, &admin);
+    let hidden = shared.hidden(&c)?;
     let db = search::synchronize(&c)?;
-    let paragraphs = db
-        .prepare("SELECT record FROM paragraphs WHERE instr(record, ?) > 0")?
-        .query_map([r#""conflict":"#], |r| r.get::<_, String>(0))?
-        .map(|record| Ok(serde_json::from_str::<paragraph::Paragraph>(&record?)?))
-        .filter(|p: &Result<paragraph::Paragraph>| {
-            p.as_ref().map_or(true, |p| {
-                p.replaced_by.is_none()
-                    && p.retracted_by.is_none()
-                    && p.conflict.is_some()
-                    && !c.denies_body(&p.path)
-                    && !hidden.contains_key(&p.path)
-                    && !hidden.contains_key(&p.id)
-            })
+    let marked = db.remembered(&shared.live.scans.conflicting, db.mark(), || {
+        let marked = db
+            .prepare_cached("SELECT record FROM paragraphs WHERE instr(record, ?) > 0")?
+            .query_map([r#""conflict":"#], |r| r.get::<_, String>(0))?
+            .map(|record| Ok(serde_json::from_str::<paragraph::Paragraph>(&record?)?))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Arc::new(marked))
+    })?;
+    let paragraphs = marked
+        .iter()
+        .filter(|p| {
+            p.replaced_by.is_none()
+                && p.retracted_by.is_none()
+                && p.conflict.is_some()
+                && !c.denies_body(&p.path)
+                && !hidden.contains(&p.path)
+                && !hidden.contains(&p.id)
         })
-        .map(|p| p.map(|p| json!({"id": p.id, "path": p.path, "heading": p.heading, "date": p.date, "body": p.body, "conflict": p.conflict, "sources": p.sources})))
-        .collect::<Result<Vec<_>>>()?;
+        .map(|p| json!({"id": p.id, "path": p.path, "heading": p.heading, "date": p.date, "body": p.body, "conflict": p.conflict, "sources": p.sources}))
+        .collect::<Vec<_>>();
     let held = catalog::held(&c, None)?["held"]
         .as_array()
         .cloned()
@@ -1417,7 +1474,7 @@ fn build_offline_tar(
 ) -> Result<(Vec<u8>, Vec<String>, usize)> {
     let c = match scope {
         OfflineScope::Public => rocky_config()?,
-        OfflineScope::Wiki | OfflineScope::Full => reading_config(person)?,
+        OfflineScope::Wiki | OfflineScope::Full => reading(rocky_config()?, person),
     };
     let hidden = disabled(&c.state)?;
     let mut candidates = BTreeSet::new();
@@ -1581,13 +1638,19 @@ fn serve(
     allowed_origins: Vec<String>,
     tls: Option<(PathBuf, PathBuf)>,
 ) -> Result<Value> {
-    let state = state.to_path_buf();
+    let shared = Arc::new(Shared {
+        state: state.to_path_buf(),
+        ..Default::default()
+    });
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async move {
+        let librarian = Librarian {
+            shared: shared.clone(),
+        };
         let service = StreamableHttpService::new(
-            || Ok(Librarian),
+            move || Ok(librarian.clone()),
             Arc::new(LocalSessionManager::default()),
             StreamableHttpServerConfig::default()
                 .with_sse_keep_alive(None)
@@ -1608,14 +1671,14 @@ fn serve(
             .layer(
             axum::middleware::from_fn(
                 move |request: axum::extract::Request, next: axum::middleware::Next| {
-                    let state = state.clone();
+                    let shared = shared.clone();
                     async move {
                         let mut request = request;
                         let header = request
                             .headers()
                             .get(axum::http::header::AUTHORIZATION)
                             .and_then(|v| v.to_str().ok());
-                        match holder_of(&state, header) {
+                        match shared.person(header) {
                             Ok(Some(person)) => {
                                 request.extensions_mut().insert(person);
                                 next.run(request).await

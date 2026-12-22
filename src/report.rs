@@ -3,6 +3,7 @@ use settings::{check_keys, number, string, table};
 use std::collections::BTreeSet;
 use toml_edit::TableLike;
 
+#[derive(Clone)]
 pub struct Report {
     pub dir: PathBuf,
     pub state_file: PathBuf,
@@ -13,11 +14,13 @@ pub struct Report {
     pub projects: Vec<Project>,
 }
 
+#[derive(Clone)]
 pub struct Unclassified {
     pub name: String,
     pub code: String,
 }
 
+#[derive(Clone)]
 pub struct Project {
     pub name: String,
     pub code: String,
@@ -29,6 +32,7 @@ pub struct Project {
     pub outside: Vec<Outside>,
 }
 
+#[derive(Clone)]
 pub struct Outside {
     pub what: String,
     pub r#where: String,

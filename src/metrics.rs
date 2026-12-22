@@ -4,6 +4,12 @@ use std::io::ErrorKind;
 
 type Counts = BTreeMap<String, u64>;
 
+pub struct Daily {
+    path: PathBuf,
+    identity: [u64; 4],
+    counts: Counts,
+}
+
 fn read(path: &Path) -> Result<Counts> {
     match fs::read(path) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
@@ -14,7 +20,9 @@ fn read(path: &Path) -> Result<Counts> {
 
 fn record<K: AsRef<str>>(c: &Config, values: &[(K, u64)]) -> Result<()> {
     let dir = c.state.join("runs/daily");
-    fs::create_dir_all(&dir)?;
+    if !live::stamp(&dir).is_ok_and(|seen| seen.is_some_and(|s| s.dir)) {
+        fs::create_dir_all(&dir)?;
+    }
     let lock = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -23,7 +31,15 @@ fn record<K: AsRef<str>>(c: &Config, values: &[(K, u64)]) -> Result<()> {
         .open(c.state.join("daily.lock"))?;
     lock.lock()?;
     let path = dir.join(format!("{}.json", kst().date_naive()));
-    let mut counts = read(&path)?;
+    let mut kept = c.live.as_ref().map(|live| live::locked(&live.daily));
+    let known = kept
+        .as_deref_mut()
+        .and_then(Option::take)
+        .filter(|d| d.path == path && live::identity(&path) == Some(d.identity));
+    let mut counts = match known {
+        Some(daily) => daily.counts,
+        None => read(&path)?,
+    };
     for (name, amount) in values {
         *counts.entry(name.as_ref().into()).or_default() += amount;
     }
@@ -40,7 +56,17 @@ fn record<K: AsRef<str>>(c: &Config, values: &[(K, u64)]) -> Result<()> {
             }
         }
     }
-    storage::write_json(&path, &counts)
+    storage::write_json(&path, &counts)?;
+    if let Some(kept) = kept.as_deref_mut()
+        && let Some(identity) = live::identity(&path)
+    {
+        *kept = Some(Daily {
+            path,
+            identity,
+            counts,
+        });
+    }
+    Ok(())
 }
 
 pub fn ask(c: &Config, found: bool) -> Result<()> {

@@ -1302,7 +1302,7 @@ fn status(
         .filter(|s| s.ends_with("정리 제안"))
         .cloned()
         .collect::<Vec<_>>();
-    let excluded = search::excluded(&search::synchronize(c)?, c, None)?
+    let excluded = search::excluded(&*search::synchronize(c)?, c, None)?
         .into_iter()
         .map(|(path, kind)| format!("{path} — 민감정보 패턴({kind})"))
         .collect();

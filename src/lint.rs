@@ -95,7 +95,7 @@ fn shape(
 }
 
 pub fn findings(c: &Config) -> Result<Vec<Finding>> {
-    findings_from(c, &search::synchronize(c)?)
+    findings_from(c, &*search::synchronize(c)?)
 }
 
 pub fn held_finding(c: &Config, reason: &str) -> Option<(&'static str, String)> {
