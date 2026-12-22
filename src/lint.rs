@@ -47,6 +47,53 @@ pub fn duplicate_targets(reason: &str) -> Vec<(&str, &str)> {
     vec![]
 }
 
+pub fn output(
+    c: &Config,
+    summary: bool,
+    rule: Option<&str>,
+    limit: Option<usize>,
+) -> Result<Value> {
+    if let Some(rule) = rule {
+        ensure!(
+            RULES.iter().any(|(name, _)| *name == rule),
+            "지원하지 않는 lint 규칙입니다: {rule}. wiki lint --summary로 규칙 이름을 확인하십시오"
+        );
+    }
+    let found = findings(c)?;
+    Ok(shape(c, found, summary, rule, limit))
+}
+
+fn shape(
+    c: &Config,
+    found: Vec<Finding>,
+    summary: bool,
+    rule: Option<&str>,
+    limit: Option<usize>,
+) -> Value {
+    let mut head = json!({"version":1,"checked":kst().to_rfc3339(),"wiki_dir":c.wiki});
+    if summary {
+        let mut counts = BTreeMap::<&str, usize>::new();
+        for f in &found {
+            *counts.entry(f.rule).or_default() += 1;
+        }
+        head["total"] = json!(found.len());
+        head["counts"] = json!(counts);
+        return head;
+    }
+    let mut selected: Vec<Finding> = found
+        .into_iter()
+        .filter(|f| rule.is_none_or(|r| f.rule == r))
+        .collect();
+    if rule.is_some() || limit.is_some() {
+        head["total"] = json!(selected.len());
+    }
+    if let Some(n) = limit {
+        selected.truncate(n);
+    }
+    head["findings"] = json!(selected);
+    head
+}
+
 pub fn findings(c: &Config) -> Result<Vec<Finding>> {
     findings_from(c, &search::synchronize(c)?)
 }

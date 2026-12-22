@@ -978,11 +978,10 @@ pub fn run(cmd: &Cmd, claude_args: &[String]) -> Result<ExitCode> {
 
     let mut failures = Vec::new();
     let before = snapshot(&state, &mut failures);
-    let lint = match invoke(&["lint"]).and_then(|v| {
+    let lint = match invoke(&["lint", "--summary"]).and_then(|v| {
         let mut counts = BTreeMap::<String, usize>::new();
-        for finding in v["findings"].as_array().ok_or("findings 없음")? {
-            let rule = finding["rule"].as_str().ok_or("rule 없음")?;
-            *counts.entry(rule.to_owned()).or_default() += 1;
+        for (rule, n) in v["counts"].as_object().ok_or("counts 없음")? {
+            counts.insert(rule.clone(), n.as_u64().ok_or("건수 없음")? as usize);
         }
         Ok(counts)
     }) {

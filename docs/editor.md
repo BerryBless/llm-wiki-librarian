@@ -7,7 +7,7 @@
 쓸 수 있는 도구는 Read, Glob, Grep, Bash다. Bash에서는 아래 명령을 한 번에 하나씩 실행한다. 경로와 본문은 하나의 인자로 인용한다. 파일 조회·검색은 공개 문서와 공개 원자료의 구체적인 경로로 범위를 좁힌다.
 
 - `ls 경로`, `cat 파일`, `grep -n -e 패턴 파일`, `git log --oneline -5`, `systemctl --user status 서비스`
-- `wiki ask [--history] [--limit 수] 질문`(질문이 문단 번호 하나면 그 문단 본문), `wiki lint`, `wiki held [파일이름]`
+- `wiki ask [--history] [--limit 수] 질문`(질문이 문단 번호 하나면 그 문단 본문), `wiki lint --summary`, `wiki lint --rule 규칙 --limit 수`, `wiki held [파일이름]`
 - `wiki memo --editor 규칙 --title 제목 --evidence 근거 --body 본문`에 `--topic`, `--replaces`, `--retracts` 중 필요한 하나를 붙인다. 보류 규칙에는 `--held 파일이름`도 붙인다.
 - `wiki editor-record --rule 규칙 (--paragraph 번호 | --held 이름) --result 결과 --note 한줄근거`
 - 실행 설정에 `project_codes`가 있을 때만 `wiki editor-report --dry-run`을 사용한다.
@@ -18,13 +18,13 @@ Write, Edit, NotebookEdit, WebFetch, WebSearch, 셸 조합·리디렉션, 일반
 
 설정에 보고판이 있으면 `report_state_file`의 태스크를 읽는다. `archivedBy`가 `사용자`인 열쇠와 편집자 상태의 `held` 결과가 `버림`인 보류는 건너뛴다. `editor-record --result 버림`은 사용자가 판정할 때만 쓴다.
 
-1. 상태의 `paragraphs`와 `held`를 읽고 `wiki lint`의 표준 출력으로 규칙별 건수를 센다. 사용자몫 반영 대조와 하루 요약은 실행이 끝난 뒤 래퍼가 맡는다.
+1. 상태의 `paragraphs`와 `held`를 읽고 `wiki lint --summary`로 규칙별 건수를 본다. 인자 없는 `wiki lint`는 전체 목록이라 출력이 잘리므로 쓰지 않는다. 켜진 규칙마다 `wiki lint --rule 규칙 --limit 수`로 그 규칙의 앞쪽 결과만 읽는다. 수는 그 규칙의 하루 상한에 건너뛸 항목을 더한 값으로 하고 200을 넘기지 않는다. 사용자몫 반영 대조와 하루 요약은 실행이 끝난 뒤 래퍼가 맡는다.
 2. 켜진 규칙만 처리한다. 하루 메모 기본 상한은 broken_link 10, large_document 2, duplicate_title 5, missing_footer 10, external_pile 10, cleanup_proposal 무제한, duplicate_hold 5, stale_state 20, contradiction 5건이다. 철회는 하루 기본 10문단이다. 명시된 설정을 우선한다. 이동은 철회 성공 후 추가한다. 중간에 거부되면 중단하고 단계·명령·오류 첫 줄을 적는다. 보류가 이미 상태에 있으면 결과에 관계없이 건너뛴다.
 3. 문단번호와 경로는 ask·lint 응답에서 확인한다. 실제 문단에 메모 없이 끝난 판정은 즉시 editor-record로 기록한다. 문서 단위 발견에 실문단·보류 파일 모두 없으면 번호를 만들지 않고 요약에 상태를 기록할 수 없었던 이유를 남긴다.
 
 | 규칙 | 대조와 처리 |
 |---|---|
-| broken_link | 옮겨진 경로를 확인하면 링크만 고쳐 해당 문단을 대체한다. 확인할 수 없으면 그 문단에 판정불가를 기록한다. |
+| broken_link | 근거의 `링크 대상 경로 없음:` 뒤가 끊긴 링크이고 `paragraph`가 그 링크를 가진 문단이다. 옮겨진 경로를 확인하면 링크만 고쳐 해당 문단을 대체한다. 확인할 수 없으면 그 문단에 판정불가를 기록한다. `paragraph`가 없으면 번호를 만들지 않는다. |
 | unindexed | 사서가 처리한다. |
 | no_project | 사용자가 설정의 프로젝트 표에 문서를 추가한다. |
 | large_document | 기본값은 꺼짐이다. 소제목 하나씩 현재 문단을 철회하고, 같은 내용을 원래 폴더의 `원래 제목 - 소제목.md`에 새 주제 메모로 낸다. 소제목이 없으면 판정불가다. 상한에 걸리면 요약에 마지막 소제목·남은 작업을 적고 다음 날 이어간다. 철회 후 추가가 실패한 항목은 실패와 알림에 넣는다. |
