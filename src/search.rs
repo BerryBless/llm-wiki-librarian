@@ -177,9 +177,28 @@ fn inventory(root: &Path, dir: &Path, items: &mut BTreeMap<String, (i64, i64)>) 
     Ok(())
 }
 
+type Indexed = BTreeMap<String, (i64, i64, i64)>;
+
+fn indexed(db: &Connection, table: &str) -> rusqlite::Result<Indexed> {
+    db.prepare(&format!("SELECT path,id,mtime,size FROM {table}"))?
+        .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?
+        .collect()
+}
+
+fn unchanged(old: &Indexed, current: &BTreeMap<String, (i64, i64)>) -> bool {
+    old.len() == current.len()
+        && old
+            .iter()
+            .all(|(name, (_, mtime, size))| current.get(name) == Some(&(*mtime, *size)))
+}
+
 pub fn synchronize(c: &Config) -> Result<Connection> {
     fs::create_dir_all(&c.state)?;
-    index_documents(c, Connection::open(c.state.join("search.sqlite3"))?)
+    let db = Connection::open(c.state.join("search.sqlite3"))?;
+    db.busy_timeout(std::time::Duration::from_secs(20))?;
+    db.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))?;
+    db.pragma_update(None, "synchronous", "NORMAL")?;
+    index_documents(c, db)
 }
 
 pub fn snapshot(c: &Config) -> Result<Connection> {
@@ -187,7 +206,14 @@ pub fn snapshot(c: &Config) -> Result<Connection> {
 }
 
 fn index_documents(c: &Config, mut db: Connection) -> Result<Connection> {
-    db.busy_timeout(std::time::Duration::from_secs(20))?;
+    let mut current = BTreeMap::new();
+    storage::plain(&c.wiki.join("wiki"))?;
+    inventory(&c.wiki, &c.wiki.join("wiki"), &mut current)?;
+    if db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? == 10
+        && unchanged(&indexed(&db, "files")?, &current)
+    {
+        return Ok(db);
+    }
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if tx.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? != 10 {
         tx.execute_batch("DROP TABLE IF EXISTS search; DROP TABLE IF EXISTS links; DROP TABLE IF EXISTS paragraphs; DROP TABLE IF EXISTS files;
@@ -206,22 +232,7 @@ fn index_documents(c: &Config, mut db: Connection) -> Result<Connection> {
         CREATE TABLE links(file INTEGER,target TEXT,PRIMARY KEY(file,target));
         PRAGMA user_version=10;")?;
     }
-    let mut current = BTreeMap::new();
-    storage::plain(&c.wiki.join("wiki"))?;
-    inventory(&c.wiki, &c.wiki.join("wiki"), &mut current)?;
-    let old = tx
-        .prepare("SELECT path,id,mtime,size FROM files")?
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                (
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                ),
-            ))
-        })?
-        .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+    let old = indexed(&tx, "files")?;
     for (name, (id, mtime, size)) in &old {
         if current.get(name) == Some(&(*mtime, *size)) {
             continue;
@@ -617,7 +628,7 @@ pub fn lookup(
     let mut rows = stmt.query(params![query, scope])?;
     let mut found = Vec::new();
     let mut seen = BTreeSet::new();
-    while let Some(row) = rows.next()? {
+    'rows: while let Some(row) = rows.next()? {
         let mut p: Paragraph = serde_json::from_str(&row.get::<_, String>(0)?)?;
         if c.hides(&p.path) || p.id.is_empty() && !c.denies_body(&p.path) {
             continue;
@@ -640,17 +651,9 @@ pub fn lookup(
                 format!("{}\0{}", p.path, p.id)
             };
             if (restricted || history || next.is_none()) && seen.insert(key) {
-                let previous: bool = db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM paragraphs WHERE replaced_by=?)",
-                    [&p.id],
-                    |r| r.get(0),
-                )?;
-                found.push(Match {
-                    paragraph: p,
-                    previous,
-                });
+                found.push(p);
                 if found.len() >= limit {
-                    return Ok(found);
+                    break 'rows;
                 }
             }
             if restricted {
@@ -669,7 +672,20 @@ pub fn lookup(
             };
         }
     }
-    Ok(found)
+    if found.is_empty() {
+        return Ok(vec![]);
+    }
+    let replaced = db
+        .prepare("SELECT DISTINCT replaced_by FROM paragraphs WHERE replaced_by IS NOT NULL")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+    Ok(found
+        .into_iter()
+        .map(|paragraph| Match {
+            previous: replaced.contains(&paragraph.id),
+            paragraph,
+        })
+        .collect())
 }
 
 pub struct RawHit {
@@ -694,20 +710,73 @@ pub fn raw_lookup(
     let mut current = BTreeMap::new();
     inventory(&c.wiki, &dir, &mut current)?;
     current.retain(|path, _| !path.split('/').any(|part| part == "첨부"));
+    if !unchanged(&indexed(db, "raw_files")?, &current) {
+        index_raw(db, c, current)?;
+    }
+    let skipped: usize = db.query_row(
+        "SELECT count(*) FROM raw_files WHERE excluded IS NOT NULL",
+        [],
+        |r| r.get(0),
+    )?;
+    let query = terms(q)
+        .iter()
+        .take(64)
+        .map(|w| format!("\"{w}\""))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    if query.is_empty() {
+        return Ok((vec![], skipped));
+    }
+    let mut stmt = db.prepare(
+        "SELECT f.path,f.title,p.heading,p.body FROM raw_search
+        JOIN raw_paragraphs p ON p.rowid=raw_search.rowid JOIN raw_files f ON f.id=p.file
+        WHERE raw_search MATCH ?1 ORDER BY bm25(raw_search,3,3,1),p.rowid DESC",
+    )?;
+    let mut rows = stmt.query([query])?;
+    let mut hits = Vec::<RawHit>::new();
+    let mut open = 0;
+    while let Some(row) = rows.next()? {
+        let path: String = row.get(0)?;
+        if c.hides(&path) || hits.iter().any(|hit| hit.path == path) {
+            continue;
+        }
+        let restricted = c.denies_body(&path);
+        if restricted && hits.len() - open >= limit {
+            continue;
+        }
+        let heading: String = row.get(2)?;
+        let body: String = if restricted {
+            String::new()
+        } else {
+            row.get(3)?
+        };
+        if !restricted
+            && hits
+                .iter()
+                .any(|hit| !hit.restricted && hit.heading == heading && hit.body == body)
+        {
+            continue;
+        }
+        hits.push(RawHit {
+            path,
+            title: row.get(1)?,
+            heading,
+            body,
+            restricted,
+        });
+        if !restricted {
+            open += 1;
+            if open >= limit {
+                break;
+            }
+        }
+    }
+    Ok((hits, skipped))
+}
+
+fn index_raw(db: &mut Connection, c: &Config, current: BTreeMap<String, (i64, i64)>) -> Result<()> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let old = tx
-        .prepare("SELECT path,id,mtime,size FROM raw_files")?
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                (
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                ),
-            ))
-        })?
-        .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+    let old = indexed(&tx, "raw_files")?;
     for (name, (id, mtime, size)) in &old {
         if current.get(name) == Some(&(*mtime, *size)) {
             continue;
@@ -764,66 +833,8 @@ pub fn raw_lookup(
             )?;
         }
     }
-    let skipped: usize = tx.query_row(
-        "SELECT count(*) FROM raw_files WHERE excluded IS NOT NULL",
-        [],
-        |r| r.get(0),
-    )?;
     tx.commit()?;
-    let query = terms(q)
-        .iter()
-        .take(64)
-        .map(|w| format!("\"{w}\""))
-        .collect::<Vec<_>>()
-        .join(" OR ");
-    if query.is_empty() {
-        return Ok((vec![], skipped));
-    }
-    let mut stmt = db.prepare(
-        "SELECT f.path,f.title,p.heading,p.body FROM raw_search
-        JOIN raw_paragraphs p ON p.rowid=raw_search.rowid JOIN raw_files f ON f.id=p.file
-        WHERE raw_search MATCH ?1 ORDER BY bm25(raw_search,3,3,1),p.rowid DESC",
-    )?;
-    let mut rows = stmt.query([query])?;
-    let mut hits = Vec::<RawHit>::new();
-    let mut open = 0;
-    while let Some(row) = rows.next()? {
-        let path: String = row.get(0)?;
-        if c.hides(&path) || hits.iter().any(|hit| hit.path == path) {
-            continue;
-        }
-        let restricted = c.denies_body(&path);
-        if restricted && hits.len() - open >= limit {
-            continue;
-        }
-        let heading: String = row.get(2)?;
-        let body: String = if restricted {
-            String::new()
-        } else {
-            row.get(3)?
-        };
-        if !restricted
-            && hits
-                .iter()
-                .any(|hit| !hit.restricted && hit.heading == heading && hit.body == body)
-        {
-            continue;
-        }
-        hits.push(RawHit {
-            path,
-            title: row.get(1)?,
-            heading,
-            body,
-            restricted,
-        });
-        if !restricted {
-            open += 1;
-            if open >= limit {
-                break;
-            }
-        }
-    }
-    Ok((hits, skipped))
+    Ok(())
 }
 
 pub fn named_topics(c: &Config, memo_title: &str) -> Result<Vec<(usize, String)>> {
@@ -964,4 +975,72 @@ pub fn document_links(c: &Config, db: &Connection) -> Result<BTreeMap<String, Ve
         );
     }
     Ok(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(c: &Config, name: &str, text: &str) {
+        let path = c.wiki.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn matches(db: &Connection, word: &str) -> i64 {
+        db.query_row(
+            "SELECT count(*) FROM search WHERE search MATCH ?",
+            [format!("\"{word}\"")],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn unchanged_files_are_read_while_another_writer_holds_the_lock() {
+        let c = test_config("sync-unchanged");
+        write(&c, "wiki/a.md", "# 가\n\n## 절\n\n첫 문서 본문\n");
+        write(
+            &c,
+            "raw/2026-12-20/20261220-1-bob-note.md",
+            "---\n제목: 메모\n---\n원자료 본문\n",
+        );
+        let mut db = synchronize(&c).unwrap();
+        raw_lookup(&mut db, &c, "원자료", 5).unwrap();
+        drop(db);
+        let writer = Connection::open(c.state.join("search.sqlite3")).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let mut db = synchronize(&c).unwrap();
+        let (hits, skipped) = raw_lookup(&mut db, &c, "원자료", 5).unwrap();
+        assert_eq!(
+            (hits.len(), hits[0].path.as_str(), skipped),
+            (1, "raw/2026-12-20/20261220-1-bob-note.md", 0)
+        );
+        writer.execute_batch("ROLLBACK").unwrap();
+    }
+
+    #[test]
+    fn changed_files_are_reindexed_and_unchanged_ones_kept() {
+        let c = test_config("sync-changed");
+        write(&c, "wiki/a.md", "# 가\n\n## 절\n\n가나다 본문\n");
+        write(&c, "wiki/b.md", "# 나\n\n## 절\n\n옛날 낱말\n");
+        write(&c, "wiki/c.md", "# 다\n\n## 절\n\n지울 문서\n");
+        synchronize(&c).unwrap();
+        let a = c.wiki.join("wiki/a.md");
+        let modified = fs::metadata(&a).unwrap().modified().unwrap();
+        write(&c, "wiki/a.md", "# 가\n\n## 절\n\n라마바 본문\n");
+        fs::File::options()
+            .write(true)
+            .open(&a)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        write(&c, "wiki/b.md", "# 나\n\n## 절\n\n새로운 낱말이 들어간 본문\n");
+        fs::remove_file(c.wiki.join("wiki/c.md")).unwrap();
+        write(&c, "wiki/d.md", "# 라\n\n## 절\n\n추가 문서\n");
+        let db = synchronize(&c).unwrap();
+        assert_eq!((matches(&db, "가나다"), matches(&db, "라마바")), (1, 0));
+        assert_eq!((matches(&db, "새로운"), matches(&db, "옛날")), (1, 0));
+        assert_eq!((matches(&db, "지울"), matches(&db, "추가")), (0, 1));
+    }
 }

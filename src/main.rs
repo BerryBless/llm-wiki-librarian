@@ -1961,6 +1961,48 @@ fn output() -> io::Result<ExitCode> {
     Ok(code)
 }
 
+#[cfg(test)]
+fn test_config(name: &str) -> Config {
+    let root = env::temp_dir().join(format!("wiki-unit-{name}-{}", model::nonce().unwrap()));
+    let vault = root.join("vault");
+    for dir in ["wiki", "raw", "inbox"] {
+        fs::create_dir_all(vault.join(dir)).unwrap();
+    }
+    fs::write(vault.join("index.md"), "# 위키 색인\n").unwrap();
+    let wiki = vault.canonicalize().unwrap();
+    Config {
+        reveal_private: false,
+        read_everything: false,
+        owner: None,
+        held_days: None,
+        report: None,
+        has_remote_ask: false,
+        editor: settings::editor(&DocumentMut::new(), &wiki).unwrap(),
+        external_topic: "wiki/외부 메모.md".into(),
+        vault_root: wiki.clone(),
+        wiki,
+        state: root.join("state"),
+        remote: String::new(),
+        model: String::new(),
+        backend: model::Backend::Unset,
+        calls: Default::default(),
+        trial_reply: None,
+        usage: Default::default(),
+        judge_chars: 4000,
+        placement_min_overlap: 0.6,
+        ask_chars: 4000,
+        min_pass_rate: 0.0,
+        sent: Default::default(),
+        never_send: vec![],
+        private_folder: None,
+        max_file_bytes: 1_048_576,
+        max_topic_chars: 30_000,
+        scope: None,
+        guides: Default::default(),
+        store: None,
+    }
+}
+
 fn main() -> ExitCode {
     match output() {
         Ok(code) => code,
