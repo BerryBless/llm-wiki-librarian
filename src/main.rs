@@ -387,7 +387,6 @@ struct Round {
     purge_failed: Vec<Value>,
 }
 
-#[derive(Clone)]
 struct Config {
     live: Option<std::sync::Arc<live::Live>>,
     reveal_private: bool,

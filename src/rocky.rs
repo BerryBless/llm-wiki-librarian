@@ -289,7 +289,6 @@ struct Shared {
     state: PathBuf,
     live: Arc<live::Live>,
     people: live::Watched<Arc<HashMap<String, Person>>>,
-    settings: live::Watched<Config>,
     synonyms: live::Watched<Arc<Vec<BTreeSet<String>>>>,
     hidden: live::Watched<Arc<BTreeSet<String>>>,
 }
@@ -320,8 +319,7 @@ impl Shared {
     }
 
     fn config(&self) -> Result<Config> {
-        let mut c = self.settings.get(&config_path()?, rocky_config)?;
-        ensure!(vault_present(&c.wiki), VAULT_MISSING);
+        let mut c = rocky_config()?;
         c.live = Some(self.live.clone());
         Ok(c)
     }

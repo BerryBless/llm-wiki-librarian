@@ -19,6 +19,19 @@ pub struct Stamp {
     modified: SystemTime,
     size: u64,
     pub dir: bool,
+    replaced: (u64, i64, i64),
+}
+
+#[cfg(not(windows))]
+fn replaced(meta: &fs::Metadata) -> (u64, i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.ino(), meta.ctime(), meta.ctime_nsec())
+}
+
+#[cfg(windows)]
+fn replaced(meta: &fs::Metadata) -> (u64, i64, i64) {
+    use std::os::windows::fs::MetadataExt;
+    (meta.creation_time(), 0, 0)
 }
 
 fn followed(path: &Path) -> io::Result<Option<Stamp>> {
@@ -27,6 +40,7 @@ fn followed(path: &Path) -> io::Result<Option<Stamp>> {
             modified: meta.modified()?,
             size: meta.len(),
             dir: meta.is_dir(),
+            replaced: replaced(&meta),
         })),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
@@ -63,6 +77,12 @@ pub fn stamp(path: &Path) -> io::Result<Option<Stamp>> {
         modified: SystemTime::UNIX_EPOCH + Duration::from_nanos((ticks - UNIX_EPOCH_TICKS) * 100),
         size: u64::from(data.nFileSizeHigh) << 32 | u64::from(data.nFileSizeLow),
         dir: data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0,
+        replaced: (
+            u64::from(data.ftCreationTime.dwHighDateTime) << 32
+                | u64::from(data.ftCreationTime.dwLowDateTime),
+            0,
+            0,
+        ),
     }))
 }
 

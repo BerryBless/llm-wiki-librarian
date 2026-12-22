@@ -9,7 +9,6 @@ pub const KEYS: [&str; 5] = [
     "timeout_secs",
 ];
 
-#[derive(Clone)]
 pub struct Settings {
     pub remote: String,
     pub link_template: Option<String>,

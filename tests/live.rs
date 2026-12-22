@@ -261,6 +261,98 @@ fn token_changes_apply_to_the_next_request() {
     assert_eq!(server.status(&second), 401);
 }
 
+#[cfg(unix)]
+#[test]
+fn token_file_swapped_with_the_same_size_and_time_applies_to_the_next_request() {
+    let server = Server::start("swap");
+    let tokens = server.state.join("rocky-tokens.json");
+    let first = server.issue("alice", &[]);
+    aged(&tokens);
+    let before = fs::metadata(&tokens).unwrap();
+    assert_eq!((server.status(&first), server.status(&first)), (200, 200));
+
+    let second = server.issue("alice", &[]);
+    fs::File::options()
+        .write(true)
+        .open(&tokens)
+        .unwrap()
+        .set_modified(before.modified().unwrap())
+        .unwrap();
+    let after = fs::metadata(&tokens).unwrap();
+    assert_eq!(
+        (after.len(), after.modified().unwrap()),
+        (before.len(), before.modified().unwrap())
+    );
+    assert_eq!((server.status(&first), server.status(&second)), (401, 200));
+}
+
+#[cfg(unix)]
+#[test]
+fn removed_index_is_rebuilt_by_the_next_request() {
+    let server = Server::start("index");
+    let alice = server.caller(&server.issue("alice", &[]));
+    server.topic("배포.md", DEPLOY, "헬름 차트 배포는 화요일에 합니다.");
+    assert!(alice.finds("헬름 차트") && alice.finds("헬름 차트"));
+
+    let index = server.state.join("search.sqlite3");
+    fs::remove_file(&index).unwrap();
+    for journal in ["search.sqlite3-wal", "search.sqlite3-shm"] {
+        let _ = fs::remove_file(server.state.join(journal));
+    }
+    assert!(alice.finds("헬름 차트") && alice.reads(DEPLOY, "화요일"));
+    assert!(index.exists());
+}
+
+fn link(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    assert!(
+        Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+fn unlink(link: &Path) {
+    #[cfg(unix)]
+    fs::remove_file(link).unwrap();
+    #[cfg(windows)]
+    fs::remove_dir(link).unwrap();
+}
+
+#[test]
+fn relinked_vault_applies_to_the_next_request() {
+    let server = Server::start("relink");
+    let alice = server.caller(&server.issue("alice", &[]));
+    let (first, second) = (server.root.join("first"), server.root.join("second"));
+    fs::rename(&server.wiki, &first).unwrap();
+    fs::create_dir_all(second.join("wiki")).unwrap();
+    fs::copy(first.join("index.md"), second.join("index.md")).unwrap();
+
+    link(&first, &server.wiki);
+    server.topic("배포.md", DEPLOY, "헬름 차트 배포는 화요일에 합니다.");
+    aged(&server.settings());
+    assert!(alice.reads(DEPLOY, "화요일") && alice.reads(DEPLOY, "화요일"));
+    assert!(alice.finds("헬름 차트"));
+
+    unlink(&server.wiki);
+    link(&second, &server.wiki);
+    assert!(!alice.reads(DEPLOY, "화요일") && !alice.finds("헬름 차트"));
+    server.topic("배포.md", DEPLOY, "헬름 차트 배포는 목요일 야간에 합니다.");
+    assert!(alice.reads(DEPLOY, "목요일") && alice.finds("목요일 야간"));
+
+    unlink(&server.wiki);
+    assert!(alice.tool("wiki_ask", json!({"question": DEPLOY}))["error"].is_object());
+    link(&first, &server.wiki);
+    assert!(alice.reads(DEPLOY, "화요일") && !alice.reads(DEPLOY, "목요일"));
+}
+
 #[test]
 fn admin_grant_applies_to_the_next_request() {
     let server = Server::start("grant");

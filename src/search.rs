@@ -292,6 +292,7 @@ impl Listed {
 
 pub struct Reader {
     path: PathBuf,
+    inode: Option<(u64, u64)>,
     db: Connection,
     version: i64,
     files: Option<Arc<Listed>>,
@@ -366,15 +367,27 @@ impl Db {
     }
 }
 
+#[cfg(not(windows))]
+fn inode(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(windows)]
+fn inode(_: &Path) -> Option<(u64, u64)> {
+    None
+}
+
 fn data_version(db: &Connection) -> rusqlite::Result<i64> {
     db.pragma_query_value(None, "data_version", |r| r.get(0))
 }
 
 pub fn synchronize(c: &Config) -> Result<Db> {
     let path = c.state.join("search.sqlite3");
+    let inode = inode(&path);
     let idle = c.live.as_ref().and_then(|live| {
         let mut idle = live::locked(&live.readers.0);
-        idle.retain(|reader| reader.path == path);
+        idle.retain(|reader| reader.path == path && reader.inode == inode);
         idle.pop()
     });
     let mut reader = match idle {
@@ -401,6 +414,7 @@ pub fn synchronize(c: &Config) -> Result<Db> {
                     0
                 },
                 path,
+                inode,
                 db,
                 files: None,
                 raw: None,
@@ -417,6 +431,7 @@ pub fn synchronize(c: &Config) -> Result<Db> {
 pub fn snapshot(c: &Config) -> Result<Db> {
     let mut reader = Reader {
         path: PathBuf::new(),
+        inode: None,
         db: Connection::open_in_memory()?,
         version: 0,
         files: None,

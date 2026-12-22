@@ -58,7 +58,7 @@ struct Score {
     other_failed: usize,
 }
 
-#[derive(Default, Clone)]
+#[derive(Default)]
 pub struct Reply {
     show: bool,
     text: Option<String>,
