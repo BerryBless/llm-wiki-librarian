@@ -834,7 +834,7 @@ pub fn ask(
     }
     let mut raw = Vec::new();
     let mut raw_excluded = 0;
-    if !answer && c.scope.is_none() && !by_id {
+    if !answer && c.scope.is_none() && !by_id && (strict.is_none() || paragraphs.is_empty()) {
         let (hits, skipped) = search::raw_lookup(&mut db, c, &query, limit)?;
         raw_excluded = skipped;
         let mut budget = c.ask_chars;
@@ -1007,5 +1007,54 @@ mod tests {
             decision(&v, &["p-sent"], false),
             Ok(Decision::Duplicate { related }) if related == ["p-sent"]
         ));
+    }
+
+    fn write(c: &Config, name: &str, text: &str) {
+        let path = c.wiki.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn raw_indexed(c: &Config) -> i64 {
+        rusqlite::Connection::open(c.state.join("search.sqlite3"))
+            .unwrap()
+            .query_row("SELECT count(*) FROM raw_files", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn strict_hit_skips_raw_and_miss_and_cli_still_search_it() {
+        let c = test_config("ask-raw");
+        write(
+            &c,
+            "wiki/helm.md",
+            "# 배포\n\n## 절\n\n<!-- wiki-p {\"id\":\"p-000000000000000000000001\"} -->\n쿠버네티스 헬름 배포 검증 결과입니다.\n2026-12-20 · [원자료](../raw/2026-12-20/20261220-1-alice-helm.md) ^p-000000000000000000000001\n",
+        );
+        write(
+            &c,
+            "raw/2026-12-20/20261220-1-alice-helm.md",
+            "---\n제목: 헬름 원자료\n---\n쿠버네티스 헬름 원자료 메모입니다.\n",
+        );
+        write(
+            &c,
+            "raw/2026-12-15/20261215-1-bob-xilog.md",
+            "---\n제목: 자일로그 레지스터 초기값 확인\n---\n자일로그 레지스터 초기값은 0x00입니다.\n",
+        );
+        let disabled = BTreeSet::new();
+        let strict = Strict {
+            synonyms: &[],
+            disabled: &disabled,
+        };
+        let hit = ask(&c, "쿠버네티스 헬름 배포", false, 3, false, Some(&strict)).unwrap();
+        assert_eq!(hit["paragraphs"][0]["id"], "p-000000000000000000000001");
+        assert!(hit.get("raw").is_none());
+        assert_eq!(raw_indexed(&c), 0);
+        let miss = ask(&c, "자일로그 레지스터 초기값", false, 3, false, Some(&strict)).unwrap();
+        assert_eq!(miss["paragraphs"], json!([]));
+        assert_eq!(miss["raw"][0]["path"], "raw/2026-12-15/20261215-1-bob-xilog.md");
+        assert_eq!(raw_indexed(&c), 2);
+        let cli = ask(&c, "쿠버네티스 헬름 배포", false, 3, false, None).unwrap();
+        assert_eq!(cli["paragraphs"][0]["id"], "p-000000000000000000000001");
+        assert_eq!(cli["raw"][0]["path"], "raw/2026-12-20/20261220-1-alice-helm.md");
     }
 }
