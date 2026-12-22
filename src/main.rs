@@ -32,6 +32,7 @@ use remedy::{Fix, problem};
 mod librarian;
 mod lint;
 mod protect;
+mod references;
 mod rocky;
 mod search;
 mod service;
@@ -118,7 +119,14 @@ enum Cmd {
     #[command(about = "편집자의 도구 호출을 허용 규칙으로 판정합니다")]
     EditorGuard,
     #[command(about = "위키에서 점검 항목을 찾습니다")]
-    Lint,
+    Lint {
+        #[arg(long, conflicts_with_all = ["rule", "limit"], help = "규칙별 건수만 냅니다")]
+        summary: bool,
+        #[arg(long, help = "이 규칙의 결과만 냅니다")]
+        rule: Option<String>,
+        #[arg(long, help = "결과를 앞에서부터 이 개수까지만 냅니다")]
+        limit: Option<usize>,
+    },
     #[command(about = "현재 사용자의 사서 갱신기와 자동 실행 등록을 설치하거나 제거합니다")]
     Setup {
         #[command(subcommand)]
@@ -195,6 +203,11 @@ enum Cmd {
         #[arg(long, default_value_t = 5)]
         limit: usize,
         question: String,
+    },
+    #[command(about = "wiki ask가 돌려준 문서의 참조 횟수 순위와 마지막 참조 시각을 냅니다")]
+    References {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
     },
     #[command(about = "대기함을 감시하고 안정된 메모를 처리합니다")]
     Serve {
@@ -507,6 +520,7 @@ fn config(cmd: &Cmd) -> Result<Config> {
         matches!(
             cmd,
             Cmd::Ask { .. }
+                | Cmd::References { .. }
                 | Cmd::Held { .. }
                 | Cmd::Requeue { .. }
                 | Cmd::EditorRecord { .. }
@@ -1646,9 +1660,10 @@ fn execute(args: Cli) -> Result<Value> {
         Cmd::EditorRecord { .. } | Cmd::EditorNotice { .. } | Cmd::EditorReport { .. } => {
             Fix::Editor
         }
-        Cmd::Lint => Fix::Config,
+        Cmd::Lint { .. } => Fix::Config,
         Cmd::Protect { .. } => Fix::Protect,
         Cmd::Ask { .. } => Fix::Ask,
+        Cmd::References { .. } => Fix::References,
         Cmd::Rocky { .. } => Fix::Usage,
         Cmd::Run { .. } | Cmd::Claim { .. } | Cmd::Serve { .. } => Fix::Run,
         Cmd::Trial { .. } => Fix::Trial,
@@ -1699,9 +1714,11 @@ fn execute(args: Cli) -> Result<Value> {
                 };
                 editor_notice(&c, &body, notify)
             }
-            Cmd::Lint => Ok(
-                json!({"version":1,"checked":kst().to_rfc3339(),"wiki_dir":c.wiki,"findings":lint::findings(&c)?}),
-            ),
+            Cmd::Lint {
+                summary,
+                rule,
+                limit,
+            } => lint::output(&c, summary, rule.as_deref(), limit),
             Cmd::Memo {
                 editor,
                 project,
@@ -1793,10 +1810,16 @@ fn execute(args: Cli) -> Result<Value> {
                 ..
             } => {
                 ensure!(limit > 0, "--limit에는 양의 정수를 적으십시오");
-                let result = catalog::ask(&c, &question, history, limit, answer, None);
+                let mut result = catalog::ask(&c, &question, history, limit, answer, None);
                 metrics::ask(&c, result.as_ref().ok().is_some_and(|v| v["found"] == true))?;
+                if let Ok(value) = &mut result
+                    && let Err(e) = references::record(&c, value)
+                {
+                    warn(value, format!("참조 횟수를 기록하지 못했습니다: {e:#}"));
+                }
                 result
             }
+            Cmd::References { limit } => references::ranking(&c, limit),
             Cmd::Serve { dry_run } => service::serve(&c, dry_run),
             Cmd::Claim { dry_run } => service::claim(&c, dry_run),
             Cmd::Run { dry_run } => librarian::run(&c, dry_run),
@@ -1819,12 +1842,16 @@ fn execute(args: Cli) -> Result<Value> {
         && let Ok(value) = &mut result
         && let Some(warning) = service::warning(&c)?
     {
-        value["warning"] = json!(match value["warning"].as_str() {
-            Some(existing) => format!("{existing} {warning}"),
-            None => warning,
-        });
+        warn(value, warning);
     }
     result
+}
+
+fn warn(value: &mut Value, warning: String) {
+    value["warning"] = json!(match value["warning"].as_str() {
+        Some(existing) => format!("{existing} {warning}"),
+        None => warning,
+    });
 }
 
 fn output() -> io::Result<ExitCode> {

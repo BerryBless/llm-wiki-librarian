@@ -33,6 +33,7 @@ pub enum Fix {
     Editor,
     Memo,
     Ask,
+    References,
     Run,
     Protect,
     ExternalEdit,
@@ -141,6 +142,9 @@ impl Fix {
             }
             Self::Ask => {
                 "민감정보 없는 질문을 입력하고 위키 문서와 검색 색인 폴더를 읽을 수 있는지 확인하십시오."
+            }
+            Self::References => {
+                "상태 폴더의 runs/references/counts.json 내용과 읽기·쓰기 권한을 확인하십시오."
             }
             Self::Protect => "담당 기기의 보호 기준과 사본, 보류 폴더의 쓰기 권한을 확인하십시오.",
             Self::Run => {

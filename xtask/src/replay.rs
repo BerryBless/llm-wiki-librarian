@@ -72,7 +72,11 @@ fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
 }
 
 fn sample(request: &Value) -> Result<(Key, Value)> {
-    let content = text(&request["messages"][0], "content")?;
+    let message = &request["messages"][0];
+    let content = match &message["content"] {
+        Value::Array(blocks) => text(&blocks[0], "text")?,
+        _ => text(message, "content")?,
+    };
     let data: Value = serde_json::from_str(content).context("요청 내용이 JSON이 아닙니다")?;
     let field = if data.get("memo").is_some() {
         "memo"
@@ -90,10 +94,11 @@ fn synthetic(fixture: &Value, data: &Value, number: usize) -> Result<Value> {
         .as_array()
         .context("paragraphs 칸이 배열이 아닙니다")?;
     let reply = if data.get("memo").is_some() {
+        let prior = text(fixture, "prior")?.trim();
         let related = paragraphs
             .iter()
+            .filter(|p| p["body"].as_str().is_some_and(|body| body.contains(prior)))
             .map(|p| &p["id"])
-            .filter(|id| *id == "p-trial-old")
             .collect();
         let summary = if group == "conflict" {
             Some(format!(

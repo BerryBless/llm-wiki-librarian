@@ -51,6 +51,13 @@
 {"name":"git 다른 명령","event":{"tool_name":"Bash","tool_input":{"command":"git status"},"cwd":"{root}/state"},"allow":false}
 {"name":"wiki lint","event":{"tool_name":"Bash","tool_input":{"command":"wiki lint"},"cwd":"{root}/state"},"allow":true}
 {"name":"wiki lint 인자","event":{"tool_name":"Bash","tool_input":{"command":"wiki lint --fix"},"cwd":"{root}/state"},"allow":false}
+{"name":"wiki lint 요약","event":{"tool_name":"Bash","tool_input":{"command":"wiki lint --summary"},"cwd":"{root}/state"},"allow":true}
+{"name":"wiki lint 규칙과 개수","event":{"tool_name":"Bash","tool_input":{"command":"wiki lint --rule broken_link --limit 10"},"cwd":"{root}/state"},"allow":true}
+{"name":"wiki lint 개수만","event":{"tool_name":"Bash","tool_input":{"command":"wiki lint --limit 5"},"cwd":"{root}/state"},"allow":true}
+{"name":"wiki lint 규칙 두 번","event":{"tool_name":"Bash","tool_input":{"command":"wiki lint --rule broken_link --rule missing_footer"},"cwd":"{root}/state"},"allow":false}
+{"name":"wiki lint 개수 글자","event":{"tool_name":"Bash","tool_input":{"command":"wiki lint --limit ten"},"cwd":"{root}/state"},"allow":false}
+{"name":"wiki lint 요약과 규칙","event":{"tool_name":"Bash","tool_input":{"command":"wiki lint --summary --rule broken_link"},"cwd":"{root}/state"},"allow":false}
+{"name":"wiki lint 규칙 경로","event":{"tool_name":"Bash","tool_input":{"command":"wiki lint --rule ../x"},"cwd":"{root}/state"},"allow":false}
 {"name":"wiki held 이름","event":{"tool_name":"Bash","tool_input":{"command":"wiki held 보류.md"},"cwd":"{root}/state"},"allow":true}
 {"name":"wiki held 경로","event":{"tool_name":"Bash","tool_input":{"command":"wiki held ../보류.md"},"cwd":"{root}/state"},"allow":false}
 {"name":"wiki ask 허용 옵션","event":{"tool_name":"Bash","tool_input":{"command":"wiki ask '질문 하나' --limit 3"},"cwd":"{root}/state"},"allow":true}

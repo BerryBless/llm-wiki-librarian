@@ -289,6 +289,34 @@ fn tree_readable(dir: &Path, wiki: &Path, limits: &GuardLimits) -> io::Result<bo
     Ok(true)
 }
 
+fn lint_args(values: &[String]) -> bool {
+    match values {
+        [] => true,
+        [only] => only == "--summary",
+        _ => {
+            let mut seen = Vec::new();
+            values.chunks(2).all(|pair| match pair {
+                [flag, value] if !seen.contains(flag) => {
+                    seen.push(flag.clone());
+                    match flag.as_str() {
+                        "--rule" => {
+                            !value.is_empty()
+                                && value.chars().all(|ch| ch.is_ascii_lowercase() || ch == '_')
+                        }
+                        "--limit" => {
+                            !value.is_empty()
+                                && value.len() <= 4
+                                && value.chars().all(|ch| ch.is_ascii_digit())
+                        }
+                        _ => false,
+                    }
+                }
+                _ => false,
+            })
+        }
+    }
+}
+
 fn bash_allowed(command: &str, context: &GuardContext) -> io::Result<bool> {
     if !COMMAND.is_match(command) {
         return Ok(false);
@@ -331,7 +359,7 @@ fn bash_allowed(command: &str, context: &GuardContext) -> io::Result<bool> {
         return Ok(false);
     };
     let options: &[&str] = match sub.as_str() {
-        "lint" => return Ok(values.is_empty()),
+        "lint" => return Ok(lint_args(values)),
         "held" => {
             return Ok(values.is_empty()
                 || (values.len() == 1 && !HELD_NAME.is_match(catalog::held_file(&values[0]))));

@@ -16,7 +16,7 @@
 
 | 칸 | 예시 | 용도 |
 |---|---|---|
-| `remote` | `"wiki-server"` | 데스크톱에서 `ask`, `held`, `requeue`, `editor-record`, `editor-report`를 실행할 SSH 대상입니다. |
+| `remote` | `"wiki-server"` | 데스크톱에서 `ask`, `references`, `held`, `requeue`, `editor-record`, `editor-report`를 실행할 SSH 대상입니다. |
 | `remote_wiki` | `"/home/user/.local/bin/wiki"` | 원격 실행 파일의 절대 경로입니다. 원격 조회를 쓸 때 두 칸을 함께 지정합니다. |
 
 ## update

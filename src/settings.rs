@@ -263,6 +263,10 @@ pub fn forward(host: &str, path: &str, cmd: &Cmd) -> Result<()> {
             limit_text = limit.to_string();
             args.extend(["--limit", &limit_text, "--", question]);
         }
+        Cmd::References { limit } => {
+            limit_text = limit.to_string();
+            args.extend(["references", "--limit", &limit_text]);
+        }
         Cmd::Held { name } => {
             args.push("held");
             if let Some(name) = name {
