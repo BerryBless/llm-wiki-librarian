@@ -82,7 +82,12 @@ fn serve_one(mut stream: TcpStream, reply: &(dyn Fn(&Value) -> Value + Send + Sy
         buf.extend_from_slice(&chunk[..n]);
     }
     let req: Value = serde_json::from_slice(&buf[header_end..header_end + content_len]).unwrap();
-    let data: Value = serde_json::from_str(req["messages"][0]["content"].as_str().unwrap()).unwrap();
+    let content = &req["messages"][0]["content"];
+    let raw = content
+        .as_str()
+        .or_else(|| content[0]["text"].as_str())
+        .unwrap();
+    let data: Value = serde_json::from_str(raw).unwrap();
     let verdict = reply(&data);
     let body = json!({
         "content": [{"type": "text", "text": verdict.to_string()}],
@@ -144,7 +149,11 @@ impl Vault {
         ["APPDATA", "XDG_CONFIG_HOME", "TMP", "TEMP", "TMPDIR"]
             .into_iter()
             .map(|k| (k, root.as_os_str().to_owned()))
-            .chain([("WIKI_FAKE_KEY", std::ffi::OsString::from("fake-key"))])
+            .chain([
+                ("WIKI_FAKE_KEY", std::ffi::OsString::from("fake-key")),
+                ("COMPUTERNAME", std::ffi::OsString::from("test-host")),
+                ("HOSTNAME", std::ffi::OsString::from("test-host")),
+            ])
             .collect()
     }
 
