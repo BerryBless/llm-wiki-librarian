@@ -32,6 +32,7 @@ use remedy::{Fix, problem};
 mod librarian;
 mod lint;
 mod protect;
+mod references;
 mod rocky;
 mod search;
 mod service;
@@ -195,6 +196,11 @@ enum Cmd {
         #[arg(long, default_value_t = 5)]
         limit: usize,
         question: String,
+    },
+    #[command(about = "wiki ask가 돌려준 문서의 참조 횟수 순위와 마지막 참조 시각을 냅니다")]
+    References {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
     },
     #[command(about = "대기함을 감시하고 안정된 메모를 처리합니다")]
     Serve {
@@ -507,6 +513,7 @@ fn config(cmd: &Cmd) -> Result<Config> {
         matches!(
             cmd,
             Cmd::Ask { .. }
+                | Cmd::References { .. }
                 | Cmd::Held { .. }
                 | Cmd::Requeue { .. }
                 | Cmd::EditorRecord { .. }
@@ -1649,6 +1656,7 @@ fn execute(args: Cli) -> Result<Value> {
         Cmd::Lint => Fix::Config,
         Cmd::Protect { .. } => Fix::Protect,
         Cmd::Ask { .. } => Fix::Ask,
+        Cmd::References { .. } => Fix::References,
         Cmd::Rocky { .. } => Fix::Usage,
         Cmd::Run { .. } | Cmd::Claim { .. } | Cmd::Serve { .. } => Fix::Run,
         Cmd::Trial { .. } => Fix::Trial,
@@ -1793,10 +1801,16 @@ fn execute(args: Cli) -> Result<Value> {
                 ..
             } => {
                 ensure!(limit > 0, "--limit에는 양의 정수를 적으십시오");
-                let result = catalog::ask(&c, &question, history, limit, answer, None);
+                let mut result = catalog::ask(&c, &question, history, limit, answer, None);
                 metrics::ask(&c, result.as_ref().ok().is_some_and(|v| v["found"] == true))?;
+                if let Ok(value) = &mut result
+                    && let Err(e) = references::record(&c, value)
+                {
+                    warn(value, format!("참조 횟수를 기록하지 못했습니다: {e:#}"));
+                }
                 result
             }
+            Cmd::References { limit } => references::ranking(&c, limit),
             Cmd::Serve { dry_run } => service::serve(&c, dry_run),
             Cmd::Claim { dry_run } => service::claim(&c, dry_run),
             Cmd::Run { dry_run } => librarian::run(&c, dry_run),
@@ -1819,12 +1833,16 @@ fn execute(args: Cli) -> Result<Value> {
         && let Ok(value) = &mut result
         && let Some(warning) = service::warning(&c)?
     {
-        value["warning"] = json!(match value["warning"].as_str() {
-            Some(existing) => format!("{existing} {warning}"),
-            None => warning,
-        });
+        warn(value, warning);
     }
     result
+}
+
+fn warn(value: &mut Value, warning: String) {
+    value["warning"] = json!(match value["warning"].as_str() {
+        Some(existing) => format!("{existing} {warning}"),
+        None => warning,
+    });
 }
 
 fn output() -> io::Result<ExitCode> {
