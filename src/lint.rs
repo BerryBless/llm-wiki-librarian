@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub const NO_PROJECT: (&str, &str) = ("no_project", "프로젝트 없음");
 pub const RULES: [(&str, &str); 10] = [
@@ -132,12 +132,21 @@ pub fn findings_from(c: &Config, db: &rusqlite::Connection) -> Result<Vec<Findin
     };
     let mut holders = db.prepare("SELECT record FROM files JOIN paragraphs ON files.id=paragraphs.file WHERE files.path=? AND paragraphs.id != ''")?;
     let mut graph = BTreeMap::<String, Vec<String>>::new();
+    let mut resolved = HashMap::<(Option<&Path>, &str), Option<PathBuf>>::new();
     for (name, targets) in &links {
         for link in targets
             .iter()
             .filter(|s| !s.contains(':') && !s.starts_with('#'))
         {
-            if let Some(target) = catalog::resolved(c, &c.wiki.join(name), link) {
+            let key = (
+                Path::new(name.as_str()).parent(),
+                link.split_once('#').map_or(link.as_str(), |(path, _)| path),
+            );
+            let target = resolved
+                .entry(key)
+                .or_insert_with(|| catalog::resolved(c, &c.wiki.join(name), link))
+                .clone();
+            if let Some(target) = target {
                 if let Ok(path) = catalog::relative(&c.wiki, &target)
                     && links.contains_key(&path)
                 {
