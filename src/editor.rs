@@ -281,7 +281,7 @@ pub fn record(
             !id.is_empty(),
             "문단번호가 비었습니다. wiki ask로 번호를 확인하십시오"
         );
-        let matches = search::records(&search::synchronize(c)?, &id)?;
+        let matches = search::records(&*search::synchronize(c)?, &id)?;
         let [matched] = matches.as_slice() else {
             bail!("문단번호가 없거나 하나로 정해지지 않았습니다. wiki ask로 번호를 확인하십시오");
         };

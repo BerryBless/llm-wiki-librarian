@@ -1,6 +1,8 @@
 use super::*;
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 #[derive(Serialize, Clone, Copy)]
@@ -91,21 +93,50 @@ pub fn any_term(q: &str) -> String {
         .join(" OR ")
 }
 
-pub fn coverage(q: &str, synonyms: &[BTreeSet<String>], words: &BTreeSet<String>) -> Coverage {
-    let concepts = concepts(q, synonyms);
-    Coverage {
-        hits: concepts.iter().filter(|c| !c.is_disjoint(words)).count(),
-        of: concepts.len(),
+pub struct Concepts(Vec<BTreeSet<String>>);
+
+impl Concepts {
+    pub fn new(q: &str, synonyms: &[BTreeSet<String>]) -> Self {
+        Self(concepts(q, synonyms))
+    }
+
+    pub fn coverage(&self, text: &str) -> Coverage {
+        let mut hit = vec![false; self.0.len()];
+        each_term(text, &mut |term| {
+            for (concept, hit) in self.0.iter().zip(&mut hit) {
+                *hit = *hit || concept.contains(term);
+            }
+        });
+        Coverage {
+            hits: hit.into_iter().filter(|hit| *hit).count(),
+            of: self.0.len(),
+        }
     }
 }
 
 pub(super) fn terms(text: &str) -> BTreeSet<String> {
     let mut terms = BTreeSet::new();
+    each_term(text, &mut |term| {
+        if !terms.contains(term) {
+            terms.insert(term.to_owned());
+        }
+    });
+    terms
+}
+
+fn each_term(text: &str, found: &mut dyn FnMut(&str)) {
+    let lower = |word: &str, found: &mut dyn FnMut(&str)| {
+        if word.chars().all(|c| c.to_lowercase().eq([c])) {
+            found(word);
+        } else {
+            found(&word.to_lowercase());
+        }
+    };
     for word in text
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.chars().count() > 1)
     {
-        terms.insert(word.to_lowercase());
+        lower(word, found);
         for suffix in [
             "으로부터",
             "에서는",
@@ -133,62 +164,307 @@ pub(super) fn terms(text: &str) -> BTreeSet<String> {
             if let Some(stem) = word.strip_suffix(suffix)
                 && stem.chars().count() >= 2
             {
-                terms.insert(stem.to_lowercase());
+                lower(stem, found);
                 break;
             }
         }
     }
-    terms
 }
 
-fn inventory(root: &Path, dir: &Path, items: &mut BTreeMap<String, (i64, i64)>) -> Result<()> {
+struct Walked<'a> {
+    at: &'a mut String,
+    utf8: bool,
+    visit: &'a mut dyn FnMut(&str, (i64, i64)),
+}
+
+fn walk(dir: &Path, walked: &mut Walked) -> Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let kind = entry.file_type()?;
-        let path = entry.path();
         if kind.is_symlink() {
             continue;
         }
-        if kind.is_dir() {
-            storage::plain(&path)?;
-            inventory(root, &path, items)?;
-        } else if kind.is_file()
-            && path
+        let name = entry.file_name();
+        let text = kind.is_file()
+            && Path::new(&name)
                 .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("txt"))
-        {
+                .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("txt"));
+        if !kind.is_dir() && !text {
+            continue;
+        }
+        let (parent, utf8) = (walked.at.len(), walked.utf8);
+        walked.at.push('/');
+        walked.at.push_str(&name.to_string_lossy());
+        walked.utf8 = utf8 && name.to_str().is_some();
+        if kind.is_dir() {
+            let path = entry.path();
+            storage::plain(&path)?;
+            walk(&path, walked)?;
+        } else {
             let meta = entry.metadata()?;
             #[cfg(windows)]
-            {
+            let regular = {
                 use std::os::windows::fs::MetadataExt;
-                if meta.file_attributes() & 1024 != 0 {
-                    continue;
-                }
+                meta.file_attributes() & 1024 == 0
+            };
+            #[cfg(not(windows))]
+            let regular = true;
+            if regular {
+                ensure!(walked.utf8, "UTF-8 경로가 필요합니다");
+                (walked.visit)(
+                    walked.at,
+                    (
+                        meta.modified()?.duration_since(UNIX_EPOCH)?.as_nanos() as i64,
+                        meta.len() as i64,
+                    ),
+                );
             }
-            items.insert(
-                catalog::relative(root, &path)?,
-                (
-                    meta.modified()?.duration_since(UNIX_EPOCH)?.as_nanos() as i64,
-                    meta.len() as i64,
-                ),
-            );
         }
+        walked.at.truncate(parent);
+        walked.utf8 = utf8;
     }
     Ok(())
 }
 
-pub fn synchronize(c: &Config) -> Result<Connection> {
-    fs::create_dir_all(&c.state)?;
-    index_documents(c, Connection::open(c.state.join("search.sqlite3"))?)
+fn each_text_file(root: &Path, dir: &Path, visit: &mut dyn FnMut(&str, (i64, i64))) -> Result<()> {
+    walk(
+        dir,
+        &mut Walked {
+            at: &mut catalog::relative(root, dir)?,
+            utf8: true,
+            visit,
+        },
+    )
 }
 
-pub fn snapshot(c: &Config) -> Result<Connection> {
-    index_documents(c, Connection::open_in_memory()?)
+fn inventory(root: &Path, dir: &Path) -> Result<BTreeMap<String, (i64, i64)>> {
+    let mut items = BTreeMap::new();
+    each_text_file(root, dir, &mut |path, stamp| {
+        items.insert(path.to_owned(), stamp);
+    })?;
+    Ok(items)
 }
 
-fn index_documents(c: &Config, mut db: Connection) -> Result<Connection> {
-    db.busy_timeout(std::time::Duration::from_secs(20))?;
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+fn attachment(path: &str) -> bool {
+    path.split('/').any(|part| part == "첨부")
+}
+
+type Indexed = BTreeMap<String, (i64, i64, i64)>;
+
+fn indexed(db: &Connection, table: &str) -> rusqlite::Result<Indexed> {
+    db.prepare(&format!("SELECT path,id,mtime,size FROM {table}"))?
+        .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?
+        .collect()
+}
+
+pub struct Listed {
+    stamps: HashMap<String, (i64, i64)>,
+    mark: u64,
+}
+
+impl Listed {
+    fn read(db: &Connection, table: &str) -> Result<Arc<Self>> {
+        let rows = indexed(db, table)?;
+        let mut mark = std::hash::DefaultHasher::new();
+        rows.hash(&mut mark);
+        Ok(Arc::new(Self {
+            mark: mark.finish(),
+            stamps: rows
+                .into_iter()
+                .map(|(path, (_, mtime, size))| (path, (mtime, size)))
+                .collect(),
+        }))
+    }
+
+    fn matches(&self, root: &Path, dir: &Path, skip: fn(&str) -> bool) -> Result<bool> {
+        let (mut same, mut differs) = (0, false);
+        each_text_file(root, dir, &mut |path, stamp| {
+            if skip(path) {
+            } else if self.stamps.get(path) == Some(&stamp) {
+                same += 1;
+            } else {
+                differs = true;
+            }
+        })?;
+        Ok(!differs && same == self.stamps.len())
+    }
+}
+
+pub struct Reader {
+    path: PathBuf,
+    inode: Option<(u64, u64)>,
+    db: Connection,
+    version: i64,
+    files: Option<Arc<Listed>>,
+    raw: Option<Arc<Listed>>,
+}
+
+#[derive(Default)]
+pub struct Pool(Mutex<Vec<Reader>>);
+
+const IDLE_READERS: usize = 8;
+
+pub struct Db {
+    reader: Option<Reader>,
+    live: Option<Arc<live::Live>>,
+}
+
+impl std::ops::Deref for Db {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.reader.as_ref().expect("열린 색인").db
+    }
+}
+
+impl std::ops::DerefMut for Db {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.reader.as_mut().expect("열린 색인").db
+    }
+}
+
+impl Drop for Db {
+    fn drop(&mut self) {
+        if let (Some(live), Some(reader)) = (&self.live, self.reader.take()) {
+            let mut idle = live::locked(&live.readers.0);
+            if idle.len() < IDLE_READERS {
+                idle.push(reader);
+            }
+        }
+    }
+}
+
+impl Db {
+    fn files(&self) -> &Listed {
+        self.reader
+            .as_ref()
+            .and_then(|r| r.files.as_deref())
+            .expect("동기화한 색인")
+    }
+
+    pub fn listed(&self, path: &str) -> bool {
+        self.files().stamps.contains_key(path)
+    }
+
+    pub fn mark(&self) -> u64 {
+        self.files().mark
+    }
+
+    pub fn remembered<K: PartialEq, V: Clone>(
+        &self,
+        memo: &live::Memo<K, V>,
+        key: K,
+        make: impl FnOnce() -> Result<V>,
+    ) -> Result<V> {
+        if let Some(value) = memo.find(&key) {
+            return Ok(value);
+        }
+        let value = make()?;
+        let reader = self.reader.as_ref().expect("열린 색인");
+        if data_version(&reader.db)? == reader.version {
+            memo.keep(key, value.clone());
+        }
+        Ok(value)
+    }
+}
+
+#[cfg(not(windows))]
+fn inode(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(windows)]
+fn inode(_: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+fn data_version(db: &Connection) -> rusqlite::Result<i64> {
+    db.pragma_query_value(None, "data_version", |r| r.get(0))
+}
+
+pub fn synchronize(c: &Config) -> Result<Db> {
+    let path = c.state.join("search.sqlite3");
+    let inode = inode(&path);
+    let idle = c.live.as_ref().and_then(|live| {
+        let mut idle = live::locked(&live.readers.0);
+        idle.retain(|reader| reader.path == path && reader.inode == inode);
+        idle.pop()
+    });
+    let mut reader = match idle {
+        Some(mut reader) => {
+            let version = data_version(&reader.db)?;
+            if version != reader.version {
+                reader.version = version;
+                reader.files = None;
+                reader.raw = None;
+            }
+            reader
+        }
+        None => {
+            fs::create_dir_all(&c.state)?;
+            let db = Connection::open(&path)?;
+            db.busy_timeout(std::time::Duration::from_secs(20))?;
+            db.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))?;
+            db.pragma_update(None, "synchronous", "NORMAL")?;
+            db.set_prepared_statement_cache_capacity(64);
+            Reader {
+                version: if c.live.is_some() {
+                    data_version(&db)?
+                } else {
+                    0
+                },
+                path,
+                inode,
+                db,
+                files: None,
+                raw: None,
+            }
+        }
+    };
+    index_documents(c, &mut reader)?;
+    Ok(Db {
+        reader: Some(reader),
+        live: c.live.clone(),
+    })
+}
+
+pub fn snapshot(c: &Config) -> Result<Db> {
+    let mut reader = Reader {
+        path: PathBuf::new(),
+        inode: None,
+        db: Connection::open_in_memory()?,
+        version: 0,
+        files: None,
+        raw: None,
+    };
+    index_documents(c, &mut reader)?;
+    Ok(Db {
+        reader: Some(reader),
+        live: None,
+    })
+}
+
+fn index_documents(c: &Config, reader: &mut Reader) -> Result<()> {
+    let wiki = c.wiki.join("wiki");
+    storage::plain(&wiki)?;
+    if reader.files.is_none()
+        && reader
+            .db
+            .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?
+            == 10
+    {
+        reader.files = Some(Listed::read(&reader.db, "files")?);
+    }
+    if let Some(files) = &reader.files
+        && files.matches(&c.wiki, &wiki, |_| false)?
+    {
+        return Ok(());
+    }
+    reader.files = None;
+    let current = inventory(&c.wiki, &wiki)?;
+    let tx = reader
+        .db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if tx.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? != 10 {
         tx.execute_batch("DROP TABLE IF EXISTS search; DROP TABLE IF EXISTS links; DROP TABLE IF EXISTS paragraphs; DROP TABLE IF EXISTS files;
         DROP TABLE IF EXISTS raw_search; DROP TABLE IF EXISTS raw_paragraphs; DROP TABLE IF EXISTS raw_files;
@@ -206,22 +482,7 @@ fn index_documents(c: &Config, mut db: Connection) -> Result<Connection> {
         CREATE TABLE links(file INTEGER,target TEXT,PRIMARY KEY(file,target));
         PRAGMA user_version=10;")?;
     }
-    let mut current = BTreeMap::new();
-    storage::plain(&c.wiki.join("wiki"))?;
-    inventory(&c.wiki, &c.wiki.join("wiki"), &mut current)?;
-    let old = tx
-        .prepare("SELECT path,id,mtime,size FROM files")?
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                (
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                ),
-            ))
-        })?
-        .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+    let old = indexed(&tx, "files")?;
     for (name, (id, mtime, size)) in &old {
         if current.get(name) == Some(&(*mtime, *size)) {
             continue;
@@ -289,14 +550,21 @@ fn index_documents(c: &Config, mut db: Connection) -> Result<Connection> {
         }
     }
     tx.commit()?;
-    Ok(db)
+    reader.files = Some(Listed::read(&reader.db, "files")?);
+    Ok(())
 }
 
 use paragraph::Paragraph;
 
+#[derive(Default)]
+pub struct Scans {
+    sourced: live::Memo<(u64, String), Arc<Vec<Paragraph>>>,
+    pub conflicting: live::Memo<u64, Arc<Vec<Paragraph>>>,
+}
+
 pub fn sources_of(db: &Connection, targets: &BTreeSet<String>) -> Result<BTreeSet<String>> {
     let mut sources = BTreeSet::new();
-    let mut stmt = db.prepare(
+    let mut stmt = db.prepare_cached(
         "SELECT p.record FROM paragraphs p JOIN files f ON f.id=p.file WHERE p.id=?1 OR f.path=?1",
     )?;
     for target in targets {
@@ -309,8 +577,11 @@ pub fn sources_of(db: &Connection, targets: &BTreeSet<String>) -> Result<BTreeSe
 }
 
 pub fn predecessors(db: &Connection, disabled: &BTreeSet<String>) -> Result<BTreeSet<String>> {
-    let mut stmt = db.prepare("SELECT id FROM paragraphs WHERE replaced_by=?1")?;
-    let mut in_file = db.prepare(
+    if disabled.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let mut stmt = db.prepare_cached("SELECT id FROM paragraphs WHERE replaced_by=?1")?;
+    let mut in_file = db.prepare_cached(
         "SELECT paragraphs.id FROM paragraphs JOIN files ON files.id=paragraphs.file WHERE files.path=?1",
     )?;
     let mut todo: Vec<String> = disabled.iter().cloned().collect();
@@ -333,7 +604,7 @@ pub fn predecessors(db: &Connection, disabled: &BTreeSet<String>) -> Result<BTre
 
 pub(super) fn records(db: &Connection, id: &str) -> Result<Vec<Paragraph>> {
     let records = db
-        .prepare("SELECT record FROM paragraphs WHERE id=? ORDER BY file LIMIT 2")?
+        .prepare_cached("SELECT record FROM paragraphs WHERE id=? ORDER BY file LIMIT 2")?
         .query_map([id], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(records
@@ -494,7 +765,7 @@ fn private_paragraph(c: &Config, p: &Paragraph) -> bool {
     c.private_path(Path::new(&p.path)) || p.sources.iter().any(|s| c.private_path(Path::new(s)))
 }
 
-fn receipt(c: &Config, db: &Connection, value: &str) -> Result<Replacement> {
+fn receipt(c: &Config, db: &Db, value: &str) -> Result<Replacement> {
     let (folder, name) = match value.rsplit_once('/') {
         Some((folder, name)) => (Some(folder), name),
         None => (None, value),
@@ -526,22 +797,33 @@ fn receipt(c: &Config, db: &Connection, value: &str) -> Result<Replacement> {
             Fix::CurrentParagraph
         )
     );
-    let needle = serde_json::to_string(name)?;
-    let needle = &needle[1..needle.len() - 1];
-    let applied = db
-        .prepare("SELECT record FROM paragraphs WHERE instr(record, ?) > 0")?
-        .query_map([needle], |r| r.get::<_, String>(0))?
-        .map(|record| Ok(serde_json::from_str::<Paragraph>(&record?)?))
-        .filter(|p: &Result<Paragraph>| {
-            p.as_ref().map_or(true, |p| {
-                !c.hides(&p.path)
-                    && p.sources.iter().any(|s| {
+    let sourced = || -> Result<Arc<Vec<Paragraph>>> {
+        let needle = serde_json::to_string(name)?;
+        let needle = &needle[1..needle.len() - 1];
+        let found = db
+            .prepare_cached("SELECT record FROM paragraphs WHERE instr(record, ?) > 0")?
+            .query_map([needle], |r| r.get::<_, String>(0))?
+            .map(|record| Ok(serde_json::from_str::<Paragraph>(&record?)?))
+            .filter(|p: &Result<Paragraph>| {
+                p.as_ref().map_or(true, |p| {
+                    p.sources.iter().any(|s| {
                         s.starts_with("raw/")
                             && Path::new(s).file_name().and_then(|f| f.to_str()) == Some(name)
                     })
+                })
             })
-        })
-        .collect::<Result<Vec<_>>>()?;
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Arc::new(found))
+    };
+    let sourced = match &c.live {
+        Some(live) => db.remembered(&live.scans.sourced, (db.mark(), name.to_owned()), sourced)?,
+        None => sourced()?,
+    };
+    let applied: Vec<Paragraph> = sourced
+        .iter()
+        .filter(|p| !c.hides(&p.path))
+        .cloned()
+        .collect();
     let (private, target) = if applied.is_empty() {
         let mut located = (declared, Target::Missing);
         for (dir, held) in [("inbox", false), ("inbox/보류", true)] {
@@ -606,19 +888,19 @@ pub fn lookup(
     }
     let scope = c.scope.as_ref().map(|s| format!("{s}/"));
     let mut stmt = if is_paragraph_id(query) {
-        db.prepare(
+        db.prepare_cached(
             "SELECT p.record FROM paragraphs p JOIN files f ON f.id=p.file
         WHERE p.id=?1 AND (?2 IS NULL OR substr(path,1,length(?2))=?2)",
         )?
     } else {
-        db.prepare("SELECT p.record FROM search JOIN paragraphs p ON p.rowid=search.rowid JOIN files f ON f.id=p.file
+        db.prepare_cached("SELECT p.record FROM search JOIN paragraphs p ON p.rowid=search.rowid JOIN files f ON f.id=p.file
         WHERE search MATCH ?1 AND (?2 IS NULL OR substr(path,1,length(?2))=?2)
         ORDER BY bm25(search,3,3,1),p.rowid DESC")?
     };
     let mut rows = stmt.query(params![query, scope])?;
     let mut found = Vec::new();
     let mut seen = BTreeSet::new();
-    while let Some(row) = rows.next()? {
+    'rows: while let Some(row) = rows.next()? {
         let mut p: Paragraph = serde_json::from_str(&row.get::<_, String>(0)?)?;
         let restricted = c.denies_body(&p.path);
         if c.hides(&p.path) || p.id.is_empty() && !restricted || skip_restricted && restricted {
@@ -642,24 +924,16 @@ pub fn lookup(
                 format!("{}\0{}", p.path, p.id)
             };
             if (restricted || history || next.is_none()) && seen.insert(key) {
-                let previous: bool = db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM paragraphs WHERE replaced_by=?)",
-                    [&p.id],
-                    |r| r.get(0),
-                )?;
-                found.push(Match {
-                    paragraph: p,
-                    previous,
-                });
+                found.push(p);
                 if found.len() >= limit {
-                    return Ok(found);
+                    break 'rows;
                 }
             }
             if restricted {
                 break;
             }
             let Some(id) = next else { break };
-            let same_file: Option<String> = db.query_row("SELECT record FROM paragraphs JOIN files ON files.id=paragraphs.file WHERE paragraphs.id=? AND files.path=?", params![id,source_path],|r|r.get(0)).optional()?;
+            let same_file: Option<String> = db.prepare_cached("SELECT record FROM paragraphs JOIN files ON files.id=paragraphs.file WHERE paragraphs.id=? AND files.path=?")?.query_row(params![id,source_path],|r|r.get(0)).optional()?;
             p = if let Some(record) = same_file {
                 serde_json::from_str(&record)?
             } else {
@@ -671,7 +945,22 @@ pub fn lookup(
             };
         }
     }
-    Ok(found)
+    if found.is_empty() {
+        return Ok(vec![]);
+    }
+    let replaced = db
+        .prepare_cached(
+            "SELECT DISTINCT replaced_by FROM paragraphs WHERE replaced_by IS NOT NULL",
+        )?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+    Ok(found
+        .into_iter()
+        .map(|paragraph| Match {
+            previous: replaced.contains(&paragraph.id),
+            paragraph,
+        })
+        .collect())
 }
 
 pub fn restricted_titles(
@@ -681,7 +970,7 @@ pub fn restricted_titles(
     queries: &[String],
 ) -> Result<Vec<(String, String)>> {
     let scope = c.scope.as_ref().map(|s| format!("{s}/"));
-    let mut stmt = db.prepare(&format!(
+    let mut stmt = db.prepare_cached(&format!(
         "SELECT f.path,f.title FROM {index}search
         JOIN {index}paragraphs p ON p.rowid={index}search.rowid JOIN {index}files f ON f.id=p.file
         WHERE {index}search MATCH ?1 AND (?2 IS NULL OR substr(f.path,1,length(?2))=?2)
@@ -710,7 +999,7 @@ pub struct RawHit {
 }
 
 pub fn raw_lookup(
-    db: &mut Connection,
+    db: &mut Db,
     c: &Config,
     q: &str,
     limit: usize,
@@ -721,23 +1010,82 @@ pub fn raw_lookup(
         return Ok((vec![], 0));
     }
     storage::plain(&dir)?;
-    let mut current = BTreeMap::new();
-    inventory(&c.wiki, &dir, &mut current)?;
-    current.retain(|path, _| !path.split('/').any(|part| part == "첨부"));
+    let reader = db.reader.as_mut().expect("열린 색인");
+    let listed = match &reader.raw {
+        Some(listed) => listed.clone(),
+        None => Listed::read(&reader.db, "raw_files")?,
+    };
+    if listed.matches(&c.wiki, &dir, attachment)? {
+        reader.raw = Some(listed);
+    } else {
+        reader.raw = None;
+        let mut current = inventory(&c.wiki, &dir)?;
+        current.retain(|path, _| !attachment(path));
+        index_raw(&mut reader.db, c, current)?;
+        reader.raw = Some(Listed::read(&reader.db, "raw_files")?);
+    }
+    let skipped: usize = db
+        .prepare_cached("SELECT count(*) FROM raw_files WHERE excluded IS NOT NULL")?
+        .query_row([], |r| r.get(0))?;
+    let query = terms(q)
+        .iter()
+        .take(64)
+        .map(|w| format!("\"{w}\""))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    if query.is_empty() {
+        return Ok((vec![], skipped));
+    }
+    let mut stmt = db.prepare_cached(
+        "SELECT f.path,f.title,p.heading,p.body FROM raw_search
+        JOIN raw_paragraphs p ON p.rowid=raw_search.rowid JOIN raw_files f ON f.id=p.file
+        WHERE raw_search MATCH ?1 ORDER BY bm25(raw_search,3,3,1),p.rowid DESC",
+    )?;
+    let mut rows = stmt.query([query])?;
+    let mut hits = Vec::<RawHit>::new();
+    let mut open = 0;
+    while let Some(row) = rows.next()? {
+        let path: String = row.get(0)?;
+        if c.hides(&path) || hits.iter().any(|hit| hit.path == path) {
+            continue;
+        }
+        let restricted = c.denies_body(&path);
+        if restricted && (skip_restricted || hits.len() - open >= limit) {
+            continue;
+        }
+        let heading: String = row.get(2)?;
+        let body: String = if restricted {
+            String::new()
+        } else {
+            row.get(3)?
+        };
+        if !restricted
+            && hits
+                .iter()
+                .any(|hit| !hit.restricted && hit.heading == heading && hit.body == body)
+        {
+            continue;
+        }
+        hits.push(RawHit {
+            path,
+            title: row.get(1)?,
+            heading,
+            body,
+            restricted,
+        });
+        if !restricted {
+            open += 1;
+            if open >= limit {
+                break;
+            }
+        }
+    }
+    Ok((hits, skipped))
+}
+
+fn index_raw(db: &mut Connection, c: &Config, current: BTreeMap<String, (i64, i64)>) -> Result<()> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let old = tx
-        .prepare("SELECT path,id,mtime,size FROM raw_files")?
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                (
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                ),
-            ))
-        })?
-        .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+    let old = indexed(&tx, "raw_files")?;
     for (name, (id, mtime, size)) in &old {
         if current.get(name) == Some(&(*mtime, *size)) {
             continue;
@@ -794,66 +1142,8 @@ pub fn raw_lookup(
             )?;
         }
     }
-    let skipped: usize = tx.query_row(
-        "SELECT count(*) FROM raw_files WHERE excluded IS NOT NULL",
-        [],
-        |r| r.get(0),
-    )?;
     tx.commit()?;
-    let query = terms(q)
-        .iter()
-        .take(64)
-        .map(|w| format!("\"{w}\""))
-        .collect::<Vec<_>>()
-        .join(" OR ");
-    if query.is_empty() {
-        return Ok((vec![], skipped));
-    }
-    let mut stmt = db.prepare(
-        "SELECT f.path,f.title,p.heading,p.body FROM raw_search
-        JOIN raw_paragraphs p ON p.rowid=raw_search.rowid JOIN raw_files f ON f.id=p.file
-        WHERE raw_search MATCH ?1 ORDER BY bm25(raw_search,3,3,1),p.rowid DESC",
-    )?;
-    let mut rows = stmt.query([query])?;
-    let mut hits = Vec::<RawHit>::new();
-    let mut open = 0;
-    while let Some(row) = rows.next()? {
-        let path: String = row.get(0)?;
-        if c.hides(&path) || hits.iter().any(|hit| hit.path == path) {
-            continue;
-        }
-        let restricted = c.denies_body(&path);
-        if restricted && (skip_restricted || hits.len() - open >= limit) {
-            continue;
-        }
-        let heading: String = row.get(2)?;
-        let body: String = if restricted {
-            String::new()
-        } else {
-            row.get(3)?
-        };
-        if !restricted
-            && hits
-                .iter()
-                .any(|hit| !hit.restricted && hit.heading == heading && hit.body == body)
-        {
-            continue;
-        }
-        hits.push(RawHit {
-            path,
-            title: row.get(1)?,
-            heading,
-            body,
-            restricted,
-        });
-        if !restricted {
-            open += 1;
-            if open >= limit {
-                break;
-            }
-        }
-    }
-    Ok((hits, skipped))
+    Ok(())
 }
 
 pub fn named_topics(c: &Config, memo_title: &str) -> Result<Vec<(usize, String)>> {
@@ -961,7 +1251,7 @@ pub fn best_named(named: &[(usize, String)], keep: impl Fn(&str) -> bool) -> Opt
 pub fn excluded(db: &Connection, c: &Config, scope: Option<&str>) -> Result<Vec<(String, String)>> {
     let prefix = scope.map(|s| format!("{s}/"));
     Ok(db
-        .prepare("SELECT path,excluded FROM files WHERE excluded IS NOT NULL AND (?1 IS NULL OR substr(path,1,length(?1))=?1) ORDER BY path")?
+        .prepare_cached("SELECT path,excluded FROM files WHERE excluded IS NOT NULL AND (?1 IS NULL OR substr(path,1,length(?1))=?1) ORDER BY path")?
         .query_map([prefix], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?
         .filter(|row| row.as_ref().map_or(true, |(path, _)| !c.hides(path)))
         .map(|row| row.map(|(path, kind)| (catalog::display_path(&path), kind)))
@@ -994,4 +1284,72 @@ pub fn document_links(c: &Config, db: &Connection) -> Result<BTreeMap<String, Ve
         );
     }
     Ok(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(c: &Config, name: &str, text: &str) {
+        let path = c.wiki.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn matches(db: &Connection, word: &str) -> i64 {
+        db.query_row(
+            "SELECT count(*) FROM search WHERE search MATCH ?",
+            [format!("\"{word}\"")],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn unchanged_files_are_read_while_another_writer_holds_the_lock() {
+        let c = test_config("sync-unchanged");
+        write(&c, "wiki/a.md", "# 가\n\n## 절\n\n첫 문서 본문\n");
+        write(
+            &c,
+            "raw/2026-12-20/20261220-1-bob-note.md",
+            "---\n제목: 메모\n---\n원자료 본문\n",
+        );
+        let mut db = synchronize(&c).unwrap();
+        raw_lookup(&mut db, &c, "원자료", 5, false).unwrap();
+        drop(db);
+        let writer = Connection::open(c.state.join("search.sqlite3")).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let mut db = synchronize(&c).unwrap();
+        let (hits, skipped) = raw_lookup(&mut db, &c, "원자료", 5, false).unwrap();
+        assert_eq!(
+            (hits.len(), hits[0].path.as_str(), skipped),
+            (1, "raw/2026-12-20/20261220-1-bob-note.md", 0)
+        );
+        writer.execute_batch("ROLLBACK").unwrap();
+    }
+
+    #[test]
+    fn changed_files_are_reindexed_and_unchanged_ones_kept() {
+        let c = test_config("sync-changed");
+        write(&c, "wiki/a.md", "# 가\n\n## 절\n\n가나다 본문\n");
+        write(&c, "wiki/b.md", "# 나\n\n## 절\n\n옛날 낱말\n");
+        write(&c, "wiki/c.md", "# 다\n\n## 절\n\n지울 문서\n");
+        synchronize(&c).unwrap();
+        let a = c.wiki.join("wiki/a.md");
+        let modified = fs::metadata(&a).unwrap().modified().unwrap();
+        write(&c, "wiki/a.md", "# 가\n\n## 절\n\n라마바 본문\n");
+        fs::File::options()
+            .write(true)
+            .open(&a)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        write(&c, "wiki/b.md", "# 나\n\n## 절\n\n새로운 낱말이 들어간 본문\n");
+        fs::remove_file(c.wiki.join("wiki/c.md")).unwrap();
+        write(&c, "wiki/d.md", "# 라\n\n## 절\n\n추가 문서\n");
+        let db = synchronize(&c).unwrap();
+        assert_eq!((matches(&db, "가나다"), matches(&db, "라마바")), (1, 0));
+        assert_eq!((matches(&db, "새로운"), matches(&db, "옛날")), (1, 0));
+        assert_eq!((matches(&db, "지울"), matches(&db, "추가")), (0, 1));
+    }
 }

@@ -2,6 +2,7 @@ use super::*;
 use percent_encoding::percent_decode_str;
 use rusqlite::OptionalExtension;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 pub fn relative(root: &Path, p: &Path) -> Result<String> {
     Ok(p.strip_prefix(root)?
@@ -174,6 +175,15 @@ pub fn held(c: &Config, requested: Option<&str>) -> Result<Value> {
             }
         }
     }
+    let listing = match (&c.live, requested) {
+        (Some(live), None) => held_listing(c, &dir, &names).map(|key| (live, key)),
+        _ => None,
+    };
+    if let Some((live, key)) = &listing
+        && let Some(list) = live.held.find(key)
+    {
+        return Ok(list);
+    }
     let mut list = Vec::new();
     for name in names {
         let path = dir.join(&name);
@@ -253,7 +263,28 @@ pub fn held(c: &Config, requested: Option<&str>) -> Result<Value> {
         "공개할 수 없는 보류 메모입니다. wiki held 목록을 확인하십시오"
     );
     list.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    Ok(json!({"version":1,"held":list.into_iter().map(|(_,_,item)| item).collect::<Vec<_>>()}))
+    let list =
+        json!({"version":1,"held":list.into_iter().map(|(_,_,item)| item).collect::<Vec<_>>()});
+    if let Some((live, key)) = listing {
+        live.held.keep(key, list.clone());
+    }
+    Ok(list)
+}
+
+fn held_listing(c: &Config, dir: &Path, names: &[String]) -> Option<String> {
+    let now = std::time::SystemTime::now();
+    let mut key = format!("{} {}", dir.display(), c.reader_key());
+    for name in names {
+        let memo = dir.join(name);
+        let (seen, settled) = live::glance(&memo, now).ok()??;
+        key.push_str(&format!("\n{name:?} {seen}"));
+        match live::glance(&memo.with_added_extension("reason"), now).ok()? {
+            Some((seen, true)) if settled => key.push_str(&format!(" {seen}")),
+            None if settled => {}
+            _ => return None,
+        }
+    }
+    Some(key)
 }
 
 pub struct InboxMemo {
@@ -434,7 +465,7 @@ impl Documents {
         })
     }
     fn search(
-        db: &rusqlite::Connection,
+        db: &search::Db,
         c: &Config,
         queries: &[String],
         history: bool,
@@ -447,6 +478,7 @@ impl Documents {
             .iter()
             .map(|query| search::lookup(db, c, query, history, limit, skip_restricted))
             .collect::<Result<Vec<_>>>()?;
+        let mut root_checked = false;
         for m in matches.into_iter().flatten() {
             if taken.len() >= limit
                 || !taken.insert((m.paragraph.path.clone(), m.paragraph.id.clone()))
@@ -454,17 +486,25 @@ impl Documents {
                 continue;
             }
             let name = &m.paragraph.path;
-            let path = c.wiki.join(name);
             ensure!(name.starts_with("wiki/"), "주제 경로 오류");
-            plain_path(&c.wiki, &path)?;
-            if !storage::text_file(&path)? {
-                continue;
+            if db.listed(name) {
+                if !root_checked {
+                    storage::plain(&c.wiki)?;
+                    root_checked = true;
+                }
+            } else {
+                let path = c.wiki.join(name);
+                plain_path(&c.wiki, &path)?;
+                if !storage::text_file(&path)? {
+                    continue;
+                }
             }
             if c.denies_body(name) {
                 fragments.push(Fragment::Title {
                     path: name.to_owned(),
                     title: db
-                        .query_row("SELECT title FROM files WHERE path=?", [name], |r| r.get(0))?,
+                        .prepare_cached("SELECT title FROM files WHERE path=?")?
+                        .query_row([name], |r| r.get(0))?,
                     nearest: m.paragraph,
                 });
             } else {
@@ -689,10 +729,27 @@ pub fn concealed(
     c: &Config,
     disabled: &BTreeSet<String>,
 ) -> Result<Concealed> {
+    let targets = concealed_targets(db, disabled)?;
+    let sources = concealed_sources(db, c, &targets)?;
+    Ok(Concealed { targets, sources })
+}
+
+fn concealed_targets(
+    db: &rusqlite::Connection,
+    disabled: &BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
     let mut targets = disabled.clone();
     targets.extend(search::predecessors(db, disabled)?);
+    Ok(targets)
+}
+
+fn concealed_sources(
+    db: &rusqlite::Connection,
+    c: &Config,
+    targets: &BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
     let files = db
-        .prepare("SELECT path,excluded IS NOT NULL FROM files")?
+        .prepare_cached("SELECT path,excluded IS NOT NULL FROM files")?
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut origins = targets.clone();
@@ -711,7 +768,7 @@ pub fn concealed(
             }
         }
     }
-    Ok(Concealed { targets, sources })
+    Ok(sources)
 }
 
 pub fn ask(
@@ -754,15 +811,18 @@ pub fn ask(
     let mut items = Vec::new();
     let mut weak = Vec::new();
     let mut strong_count = 0;
-    let concealed = strict.map(|s| concealed(&db, c, s.disabled)).transpose()?;
+    let targets = strict
+        .map(|s| concealed_targets(&db, s.disabled))
+        .transpose()?
+        .unwrap_or_default();
+    let asked = strict.map(|s| search::Concepts::new(q, s.synonyms));
     for f in docs.0 {
-        let hidden = concealed.as_ref().is_some_and(|hidden| match &f {
-            Fragment::Title { path, .. } => hidden.targets.contains(path),
+        let hidden = match &f {
+            Fragment::Title { path, .. } => targets.contains(path),
             Fragment::Body(m) => {
-                hidden.targets.contains(&m.paragraph.path)
-                    || hidden.targets.contains(&m.paragraph.id)
+                targets.contains(&m.paragraph.path) || targets.contains(&m.paragraph.id)
             }
-        });
+        };
         if hidden {
             continue;
         }
@@ -770,29 +830,25 @@ pub fn ask(
             items.push((f, None, false));
             continue;
         };
-        let Some(Strict { synonyms, .. }) = strict.filter(|_| !by_id) else {
+        let Some(asked) = asked.as_ref().filter(|_| !by_id) else {
             items.push((Fragment::Body(m), None, false));
             continue;
         };
         let title: Option<String> = db
-            .query_row(
-                "SELECT title FROM files WHERE path=?",
-                [&m.paragraph.path],
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT title FROM files WHERE path=?")?
+            .query_row([&m.paragraph.path], |r| r.get(0))
             .optional()?
             .flatten();
         let p = &m.paragraph;
         let location =
             Path::new(p.path.strip_prefix("wiki/").unwrap_or(&p.path)).with_extension("");
-        let words = search::terms(&format!(
+        let coverage = asked.coverage(&format!(
             "{} {} {} {}",
             location.to_string_lossy(),
             title.unwrap_or_default(),
             p.heading,
             p.body
         ));
-        let coverage = search::coverage(q, synonyms, &words);
         if coverage.strong() {
             if strong_count < limit {
                 strong_count += 1;
@@ -809,10 +865,10 @@ pub fn ask(
     let mut sent = Vec::new();
     let mut older = false;
     let mut budget = c.ask_chars;
-    if let Some(hidden) = concealed.as_ref().filter(|_| titles_by_title_only) {
+    if titles_by_title_only {
         for (path, title) in search::restricted_titles(&db, c, "", &queries)?
             .into_iter()
-            .filter(|(path, _)| !hidden.targets.contains(path))
+            .filter(|(path, _)| !targets.contains(path))
             .take(limit)
         {
             let cost = serde_json::to_string(&(&path, &title))?.chars().count();
@@ -869,23 +925,30 @@ pub fn ask(
     }
     let mut raw = Vec::new();
     let mut raw_excluded = 0;
-    if !answer && c.scope.is_none() && !by_id {
+    if !answer && c.scope.is_none() && !by_id && (strict.is_none() || paragraphs.is_empty()) {
         let (hits, skipped) = search::raw_lookup(&mut db, c, &query, limit, titles_by_title_only)?;
         raw_excluded = skipped;
-        if let Some(hidden) = &concealed {
+        let find = || concealed_sources(&db, c, &targets).map(Arc::new);
+        let hidden_sources = match (strict, &c.live) {
+            (None, _) => Arc::default(),
+            (Some(s), Some(live)) => db.remembered(
+                &live.hidden_sources,
+                format!("{} {} {:?}", db.mark(), c.reader_key(), s.disabled),
+                find,
+            )?,
+            (Some(_), None) => find()?,
+        };
+        if titles_by_title_only {
             titles.extend(
                 search::restricted_titles(&db, c, "raw_", &queries)?
                     .into_iter()
-                    .filter(|(path, _)| !hidden.sources.contains(path))
+                    .filter(|(path, _)| !hidden_sources.contains(path))
                     .take(limit),
             );
         }
         let mut budget = c.ask_chars;
         for hit in hits {
-            if concealed
-                .as_ref()
-                .is_some_and(|hidden| hidden.sources.contains(&hit.path))
-            {
+            if hidden_sources.contains(&hit.path) {
                 continue;
             }
             if hit.restricted {
@@ -1053,5 +1116,54 @@ mod tests {
             decision(&v, &["p-sent"], false),
             Ok(Decision::Duplicate { related }) if related == ["p-sent"]
         ));
+    }
+
+    fn write(c: &Config, name: &str, text: &str) {
+        let path = c.wiki.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn raw_indexed(c: &Config) -> i64 {
+        rusqlite::Connection::open(c.state.join("search.sqlite3"))
+            .unwrap()
+            .query_row("SELECT count(*) FROM raw_files", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn strict_hit_skips_raw_and_miss_and_cli_still_search_it() {
+        let c = test_config("ask-raw");
+        write(
+            &c,
+            "wiki/helm.md",
+            "# 배포\n\n## 절\n\n<!-- wiki-p {\"id\":\"p-000000000000000000000001\"} -->\n쿠버네티스 헬름 배포 검증 결과입니다.\n2026-12-20 · [원자료](../raw/2026-12-20/20261220-1-alice-helm.md) ^p-000000000000000000000001\n",
+        );
+        write(
+            &c,
+            "raw/2026-12-20/20261220-1-alice-helm.md",
+            "---\n제목: 헬름 원자료\n---\n쿠버네티스 헬름 원자료 메모입니다.\n",
+        );
+        write(
+            &c,
+            "raw/2026-12-15/20261215-1-bob-xilog.md",
+            "---\n제목: 자일로그 레지스터 초기값 확인\n---\n자일로그 레지스터 초기값은 0x00입니다.\n",
+        );
+        let disabled = BTreeSet::new();
+        let strict = Strict {
+            synonyms: &[],
+            disabled: &disabled,
+        };
+        let hit = ask(&c, "쿠버네티스 헬름 배포", false, 3, false, Some(&strict)).unwrap();
+        assert_eq!(hit["paragraphs"][0]["id"], "p-000000000000000000000001");
+        assert!(hit.get("raw").is_none());
+        assert_eq!(raw_indexed(&c), 0);
+        let miss = ask(&c, "자일로그 레지스터 초기값", false, 3, false, Some(&strict)).unwrap();
+        assert_eq!(miss["paragraphs"], json!([]));
+        assert_eq!(miss["raw"][0]["path"], "raw/2026-12-15/20261215-1-bob-xilog.md");
+        assert_eq!(raw_indexed(&c), 2);
+        let cli = ask(&c, "쿠버네티스 헬름 배포", false, 3, false, None).unwrap();
+        assert_eq!(cli["paragraphs"][0]["id"], "p-000000000000000000000001");
+        assert_eq!(cli["raw"][0]["path"], "raw/2026-12-20/20261220-1-alice-helm.md");
     }
 }

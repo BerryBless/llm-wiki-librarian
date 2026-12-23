@@ -158,6 +158,7 @@ fn cases(c: &Config, temp: &Path, fixtures: &[Fixture], show_responses: bool) ->
         fs::write(wiki.join("log.md"), "# 변경 기록\n")?;
         let wiki = wiki.canonicalize()?;
         let test = Config {
+            live: None,
             report: None,
             has_remote_ask: false,
             editor: c.editor.clone(),
