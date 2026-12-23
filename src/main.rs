@@ -31,6 +31,7 @@ mod report_notes;
 use remedy::{Fix, problem};
 mod librarian;
 mod lint;
+mod live;
 mod protect;
 mod references;
 mod rocky;
@@ -387,6 +388,7 @@ struct Round {
 }
 
 struct Config {
+    live: Option<std::sync::Arc<live::Live>>,
     reveal_private: bool,
     read_everything: bool,
     owner: Option<String>,
@@ -437,6 +439,19 @@ impl Config {
         self.owner
             .as_deref()
             .is_some_and(|mine| mine.to_lowercase() == owner)
+    }
+    fn reader_key(&self) -> String {
+        format!(
+            "{} {} {:?} {:?} {:?}",
+            self.reveal_private,
+            self.read_everything,
+            self.owner,
+            self.private_folder,
+            self.never_send
+                .iter()
+                .map(glob::Pattern::as_str)
+                .collect::<Vec<_>>()
+        )
     }
     fn hides(&self, path: &str) -> bool {
         !self.read_everything
@@ -801,6 +816,7 @@ fn config(cmd: &Cmd) -> Result<Config> {
         "limits.external_topic에는 파일명으로 쓸 수 있는 wiki/ 아래 .md 경로를 적으십시오"
     );
     let mut config = Config {
+        live: None,
         report: None,
         has_remote_ask,
         external_topic,
@@ -855,14 +871,21 @@ fn config(cmd: &Cmd) -> Result<Config> {
     }
     config.report = report::read(&doc, &config)?;
     ensure!(
-        (config.wiki.join("wiki").is_dir() && config.wiki.join("index.md").is_file())
+        vault_present(&config.wiki)
             || (matches!(
                 cmd,
                 Cmd::Protect { .. } | Cmd::Run { .. } | Cmd::Serve { .. }
             ) && config.state.join("protect/manifest.json").try_exists()?),
-        "wiki_dir에 wiki 폴더와 index.md가 필요합니다"
+        VAULT_MISSING
     );
     Ok(config)
+}
+
+const VAULT_MISSING: &str = "wiki_dir에 wiki 폴더와 index.md가 필요합니다";
+
+fn vault_present(wiki: &Path) -> bool {
+    let kind = |name: &str| live::stamp(&wiki.join(name)).ok().flatten().map(|s| s.dir);
+    kind("wiki") == Some(true) && kind("index.md") == Some(false)
 }
 
 fn kst() -> chrono::DateTime<FixedOffset> {
@@ -1959,6 +1982,49 @@ fn output() -> io::Result<ExitCode> {
     writeln!(stdout, "{value}")?;
     stdout.flush()?;
     Ok(code)
+}
+
+#[cfg(test)]
+fn test_config(name: &str) -> Config {
+    let root = env::temp_dir().join(format!("wiki-unit-{name}-{}", model::nonce().unwrap()));
+    let vault = root.join("vault");
+    for dir in ["wiki", "raw", "inbox"] {
+        fs::create_dir_all(vault.join(dir)).unwrap();
+    }
+    fs::write(vault.join("index.md"), "# 위키 색인\n").unwrap();
+    let wiki = vault.canonicalize().unwrap();
+    Config {
+        live: None,
+        reveal_private: false,
+        read_everything: false,
+        owner: None,
+        held_days: None,
+        report: None,
+        has_remote_ask: false,
+        editor: settings::editor(&DocumentMut::new(), &wiki).unwrap(),
+        external_topic: "wiki/외부 메모.md".into(),
+        vault_root: wiki.clone(),
+        wiki,
+        state: root.join("state"),
+        remote: String::new(),
+        model: String::new(),
+        backend: model::Backend::Unset,
+        calls: Default::default(),
+        trial_reply: None,
+        usage: Default::default(),
+        judge_chars: 4000,
+        placement_min_overlap: 0.6,
+        ask_chars: 4000,
+        min_pass_rate: 0.0,
+        sent: Default::default(),
+        never_send: vec![],
+        private_folder: None,
+        max_file_bytes: 1_048_576,
+        max_topic_chars: 30_000,
+        scope: None,
+        guides: Default::default(),
+        store: None,
+    }
 }
 
 fn main() -> ExitCode {
