@@ -599,6 +599,7 @@ pub fn lookup(
     query: &str,
     history: bool,
     limit: usize,
+    skip_restricted: bool,
 ) -> Result<Vec<Match>> {
     if query.is_empty() {
         return Ok(vec![]);
@@ -619,7 +620,8 @@ pub fn lookup(
     let mut seen = BTreeSet::new();
     while let Some(row) = rows.next()? {
         let mut p: Paragraph = serde_json::from_str(&row.get::<_, String>(0)?)?;
-        if c.hides(&p.path) || p.id.is_empty() && !c.denies_body(&p.path) {
+        let restricted = c.denies_body(&p.path);
+        if c.hides(&p.path) || p.id.is_empty() && !restricted || skip_restricted && restricted {
             continue;
         }
         let mut chain = BTreeSet::new();
@@ -672,6 +674,33 @@ pub fn lookup(
     Ok(found)
 }
 
+pub fn restricted_titles(
+    db: &Connection,
+    c: &Config,
+    index: &str,
+    queries: &[String],
+) -> Result<Vec<(String, String)>> {
+    let scope = c.scope.as_ref().map(|s| format!("{s}/"));
+    let mut stmt = db.prepare(&format!(
+        "SELECT f.path,f.title FROM {index}search
+        JOIN {index}paragraphs p ON p.rowid={index}search.rowid JOIN {index}files f ON f.id=p.file
+        WHERE {index}search MATCH ?1 AND (?2 IS NULL OR substr(f.path,1,length(?2))=?2)
+        ORDER BY bm25({index}search),f.path"
+    ))?;
+    let mut found = Vec::new();
+    let mut seen = BTreeSet::new();
+    for query in queries.iter().filter(|q| !q.is_empty()) {
+        let mut rows = stmt.query(params![format!("{{title}} : ({query})"), scope])?;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            if !c.hides(&path) && c.denies_body(&path) && seen.insert(path.clone()) {
+                found.push((path, row.get(1)?));
+            }
+        }
+    }
+    Ok(found)
+}
+
 pub struct RawHit {
     pub path: String,
     pub title: String,
@@ -685,6 +714,7 @@ pub fn raw_lookup(
     c: &Config,
     q: &str,
     limit: usize,
+    skip_restricted: bool,
 ) -> Result<(Vec<RawHit>, usize)> {
     let dir = c.wiki.join("raw");
     if !dir.is_dir() {
@@ -793,7 +823,7 @@ pub fn raw_lookup(
             continue;
         }
         let restricted = c.denies_body(&path);
-        if restricted && hits.len() - open >= limit {
+        if restricted && (skip_restricted || hits.len() - open >= limit) {
             continue;
         }
         let heading: String = row.get(2)?;

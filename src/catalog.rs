@@ -439,12 +439,13 @@ impl Documents {
         queries: &[String],
         history: bool,
         limit: usize,
+        skip_restricted: bool,
     ) -> Result<Self> {
         let mut fragments = Vec::new();
         let mut taken = BTreeSet::new();
         let matches = queries
             .iter()
-            .map(|query| search::lookup(db, c, query, history, limit))
+            .map(|query| search::lookup(db, c, query, history, limit, skip_restricted))
             .collect::<Result<Vec<_>>>()?;
         for m in matches.into_iter().flatten() {
             if taken.len() >= limit
@@ -481,6 +482,7 @@ pub fn docs(c: &Config, q: &str) -> Result<Documents> {
         &[search::any_term(q)],
         false,
         5,
+        false,
     )
 }
 
@@ -677,6 +679,41 @@ pub struct Strict<'a> {
     pub disabled: &'a BTreeSet<String>,
 }
 
+pub struct Concealed {
+    pub targets: BTreeSet<String>,
+    pub sources: BTreeSet<String>,
+}
+
+pub fn concealed(
+    db: &rusqlite::Connection,
+    c: &Config,
+    disabled: &BTreeSet<String>,
+) -> Result<Concealed> {
+    let mut targets = disabled.clone();
+    targets.extend(search::predecessors(db, disabled)?);
+    let files = db
+        .prepare("SELECT path,excluded IS NOT NULL FROM files")?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut origins = targets.clone();
+    origins.extend(
+        files
+            .iter()
+            .filter(|(path, _)| c.denies_body(path))
+            .map(|(path, _)| path.clone()),
+    );
+    let mut sources = search::sources_of(db, &origins)?;
+    for (path, _) in files.iter().filter(|(_, unindexed)| *unindexed) {
+        let text = fs::read_to_string(c.wiki.join(path))?;
+        for p in paragraph::parse(path, &text) {
+            if origins.contains(path) || origins.contains(&p.id) {
+                sources.extend(p.sources);
+            }
+        }
+    }
+    Ok(Concealed { targets, sources })
+}
+
 pub fn ask(
     c: &Config,
     q: &str,
@@ -704,41 +741,26 @@ pub fn ask(
         ],
         None => vec![search::any_term(&query)],
     };
+    let titles_by_title_only = strict.is_some() && !by_id;
     let docs = Documents::search(
         &db,
         c,
         &queries,
         (history || (by_id && strict.is_some())) && !answer,
         pool,
+        titles_by_title_only,
     )?;
     let excluded = search::excluded(&db, c, c.scope.as_deref())?;
     let mut items = Vec::new();
     let mut weak = Vec::new();
     let mut strong_count = 0;
-    let older = match strict {
-        Some(s) => search::predecessors(&db, s.disabled)?,
-        None => BTreeSet::new(),
-    };
-    let hidden_sources = match strict {
-        Some(s) => {
-            let mut targets = s.disabled.clone();
-            targets.extend(older.iter().cloned());
-            let paths = db
-                .prepare("SELECT path FROM files")?
-                .query_map([], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            targets.extend(paths.into_iter().filter(|p| c.denies_body(p)));
-            search::sources_of(&db, &targets)?
-        }
-        None => BTreeSet::new(),
-    };
+    let concealed = strict.map(|s| concealed(&db, c, s.disabled)).transpose()?;
     for f in docs.0 {
-        let hidden = strict.is_some_and(|s| match &f {
-            Fragment::Title { path, .. } => s.disabled.contains(path),
+        let hidden = concealed.as_ref().is_some_and(|hidden| match &f {
+            Fragment::Title { path, .. } => hidden.targets.contains(path),
             Fragment::Body(m) => {
-                s.disabled.contains(&m.paragraph.path)
-                    || s.disabled.contains(&m.paragraph.id)
-                    || older.contains(&m.paragraph.id)
+                hidden.targets.contains(&m.paragraph.path)
+                    || hidden.targets.contains(&m.paragraph.id)
             }
         });
         if hidden {
@@ -787,6 +809,19 @@ pub fn ask(
     let mut sent = Vec::new();
     let mut older = false;
     let mut budget = c.ask_chars;
+    if let Some(hidden) = concealed.as_ref().filter(|_| titles_by_title_only) {
+        for (path, title) in search::restricted_titles(&db, c, "", &queries)?
+            .into_iter()
+            .filter(|(path, _)| !hidden.targets.contains(path))
+            .take(limit)
+        {
+            let cost = serde_json::to_string(&(&path, &title))?.chars().count();
+            if cost <= budget {
+                budget -= cost;
+                titles.insert(path, title);
+            }
+        }
+    }
     for (f, coverage, weak) in items {
         match f {
             Fragment::Title { path, title, .. } => {
@@ -835,11 +870,22 @@ pub fn ask(
     let mut raw = Vec::new();
     let mut raw_excluded = 0;
     if !answer && c.scope.is_none() && !by_id {
-        let (hits, skipped) = search::raw_lookup(&mut db, c, &query, limit)?;
+        let (hits, skipped) = search::raw_lookup(&mut db, c, &query, limit, titles_by_title_only)?;
         raw_excluded = skipped;
+        if let Some(hidden) = &concealed {
+            titles.extend(
+                search::restricted_titles(&db, c, "raw_", &queries)?
+                    .into_iter()
+                    .filter(|(path, _)| !hidden.sources.contains(path))
+                    .take(limit),
+            );
+        }
         let mut budget = c.ask_chars;
         for hit in hits {
-            if hidden_sources.contains(&hit.path) {
+            if concealed
+                .as_ref()
+                .is_some_and(|hidden| hidden.sources.contains(&hit.path))
+            {
                 continue;
             }
             if hit.restricted {

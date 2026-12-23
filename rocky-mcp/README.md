@@ -74,7 +74,7 @@ bearer_token_env_var = "WIKI_TOKEN"
 - 후보는 질문 낱말 묶음(동의어 포함) 둘 이상을 함께 가진 문단을 먼저, 그다음 낱말 하나라도 가진 문단 순으로 50개(또는 `limit`의 2배)까지 뽑는다(2026-12-01 결정). 전에는 낱말 하나만 가진 짧은 문단이 50개를 넘으면 낱말을 모두 가진 긴 문단이 후보에서 빠졌다(합성 위키 측정).
 - `paragraphs`와 `similar`는 각각 `limit`개까지다. `limit`은 1~50이다. 맞은 낱말이 하나도 없는 문단은 `similar`에도 넣지 않는다.
 - 같은 동의어 묶음에 든 질문 낱말(예: "젠킨스(Jenkins)")은 한 낱말로 센다.
-- 비공개 폴더(`[limits] private_folder`)와 비공개 메모 원자료는 비공개 읽기 토큰(`--private-reader`)으로 찾을 때만 본문까지 나온다. 다른 토큰에는 `never_send` 문서처럼 제목만 나온다(2026-12-17 사용자 결정: 비공개 본문은 로컬 모델만 읽는다. 2026-11-30 "모두 본문까지" 결정을 대체). 서버는 요청한 쪽이 로컬 모델인지 알 수 없으므로 이 토큰을 누구에게 주느냐가 지키는 선이다. `never_send` 패턴에 걸린 문서는 어느 토큰이든 제목만 나온다. PC의 `wiki ask`는 그대로 제목만 보여 준다.
+- 비공개 폴더(`[limits] private_folder`)와 비공개 메모 원자료는 비공개 읽기 토큰(`--private-reader`)으로 찾을 때만 본문까지 나온다. 다른 토큰에는 `never_send` 문서처럼 제목만 나온다(2026-12-17 사용자 결정: 비공개 본문은 로컬 모델만 읽는다. 2026-11-30 "모두 본문까지" 결정을 대체). 서버는 요청한 쪽이 로컬 모델인지 알 수 없으므로 이 토큰을 누구에게 주느냐가 지키는 선이다. `never_send` 패턴에 걸린 문서는 어느 토큰이든 제목만 나온다. 본문을 못 읽는 문서의 제목은 질문이 문서 경로나 제목에 맞을 때만 `limit`개까지 나온다. 본문이나 소제목에만 있는 낱말로는 제목도 나오지 않는다(2026-12-23 사용자 결정). 문단 번호로 찾으면 제목이 나온다. PC의 `wiki ask`는 본문 낱말로도 제목을 보여 준다.
 - 개인 문서(`wiki/개인/<소유자>/`, 메모 `inbox/개인/<소유자>/`, 원자료 `raw/날짜/개인/<소유자>/`)는 올린 사람과 같은 소유자의 토큰(비공개 읽기 권한이 없어도)만 `wiki_ask`, `wiki_offline_export`(`public` 범위 제외), `GET /export`에서 본다. 다른 사람의 토큰에는 본문뿐 아니라 제목, 경로, 문단 번호, `titles`, 내보내기 파일 목록에도 나오지 않고, 그 문단을 `replaces`·`retracts`·`wiki_disable`로 가리키면 "찾을 수 없음"이다. `--private-reader`와 `--admin`은 남의 개인 문서를 읽는 권한이 아니다.
 - 엄격 기준은 MCP 입구에만 적용된다. PC의 `wiki ask`는 그대로다.
 - 설정의 `[ask] remote`(원격 위키로 질문 보내기)는 MCP 찾기에 쓰지 않는다. MCP 입구는 늘 그 서버의 위키를 찾는다.
@@ -124,6 +124,7 @@ bearer_token_env_var = "WIKI_TOKEN"
 |---|---|
 | `scope` | `wiki`(기본, `wiki/` 전체+`index.md`+`log.md`, 비공개 폴더는 비공개 읽기 토큰일 때만) · `public`(공개 `wiki/`+`index.md`+`log.md`만) · `full`(`wiki/`+`raw/` 텍스트 원자료+`index.md`+`log.md`) |
 
+- `wiki_disable`로 숨긴 문단과 그 문단으로 대체된 옛 판은 문서에서 그 부분만 빼고 싣는다. `never_send` 문서와 숨긴 문서·문단의 원자료(`raw/…`)는 `wiki_ask`와 같은 기준으로 빠진다. 같은 원자료를 쓰는 다른 문단이 있어도 빠진다.
 - `never_send`, `wiki_disable`로 숨긴 문서, 심볼릭 링크, 민감정보 패턴이 걸린 파일, `raw/`의 `첨부` 폴더와 비-UTF8 파일은 항상 제외한다.
 - `.tar` 묶음이 2MB 이하면 `mode: "inline"`으로 `data_base64`(`encoding: "tar+base64"`)와 `sha256`·`files`·`download_path`를 함께 돌려준다.
 - 2MB를 넘으면 `mode: "download"`와 `download_path`(`GET /export?scope=...`)를 돌려준다. `GET /export`는 `/mcp`와 같은 `Authorization: Bearer <토큰>` 인증을 쓰며 `application/x-tar` 본문과 `X-Wiki-Sha256` 헤더를 반환한다.
