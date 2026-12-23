@@ -1,6 +1,9 @@
 use super::*;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Paragraph {
@@ -379,6 +382,19 @@ pub fn newline(text: &str) -> &'static str {
     } else {
         "\n"
     }
+}
+pub fn without(path: &str, text: &str, hidden: &BTreeSet<String>) -> String {
+    let mut kept = text.to_owned();
+    for l in located(path, text)
+        .into_iter()
+        .rev()
+        .filter(|l| hidden.contains(&l.p.id))
+    {
+        let rest = &text[l.range.end..];
+        let gap = rest.len() - rest.trim_start_matches(['\r', '\n']).len();
+        kept.replace_range(l.range.start..l.range.end + gap, "");
+    }
+    kept
 }
 pub fn end_offset(text: &str, path: &str, id: &str) -> Result<usize> {
     located(path, text)

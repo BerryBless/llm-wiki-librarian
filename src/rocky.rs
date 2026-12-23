@@ -369,7 +369,7 @@ impl OfflineScope {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct OfflineExportRequest {
     #[schemars(
-        description = "내려받을 범위: wiki(기본, wiki/ 전체+index.md+log.md, 비공개 폴더는 비공개 읽기 토큰이나 관리자 토큰일 때만), public(공개 wiki/+index.md+log.md만), full(wiki/+raw/ 텍스트 원자료+index.md+log.md). never_send·숨긴 문서·민감정보 패턴 파일은 항상 제외됩니다"
+        description = "내려받을 범위: wiki(기본, wiki/ 전체+index.md+log.md, 비공개 폴더는 비공개 읽기 토큰이나 관리자 토큰일 때만), public(공개 wiki/+index.md+log.md만), full(wiki/+raw/ 텍스트 원자료+index.md+log.md). never_send 문서, 숨긴 문서와 문단, 그 원자료, 민감정보 패턴 파일은 항상 제외됩니다"
     )]
     scope: Option<OfflineScope>,
 }
@@ -1332,7 +1332,7 @@ fn offline_collect(
     exts: &[&str],
     skip_attachments: bool,
     c: &Config,
-    hidden: &DisabledList,
+    hidden: &catalog::Concealed,
     out: &mut BTreeSet<String>,
 ) -> Result<()> {
     if !dir.try_exists()? {
@@ -1361,7 +1361,10 @@ fn offline_collect(
                     continue;
                 }
                 let rel = catalog::relative(root, &path)?;
-                if c.denies_body(&rel) || hidden.contains_key(&rel) {
+                if c.denies_body(&rel)
+                    || hidden.targets.contains(&rel)
+                    || hidden.sources.contains(&rel)
+                {
                     continue;
                 }
                 out.insert(rel);
@@ -1379,14 +1382,18 @@ fn build_offline_tar(
         OfflineScope::Public => rocky_config()?,
         OfflineScope::Wiki | OfflineScope::Full => reading_config(person)?,
     };
-    let hidden = disabled(&c.state)?;
+    let hidden = catalog::concealed(
+        &search::synchronize(&c)?,
+        &c,
+        &disabled(&c.state)?.into_keys().collect(),
+    )?;
     let mut candidates = BTreeSet::new();
     for top in ["index.md", "log.md", "SCHEMA.md", "AGENTS.md"] {
         let path = c.wiki.join(top);
         if path.is_file()
             && !fs::symlink_metadata(&path)?.file_type().is_symlink()
             && !c.denies_body(top)
-            && !hidden.contains_key(top)
+            && !hidden.targets.contains(top)
         {
             candidates.insert(top.to_owned());
         }
@@ -1428,6 +1435,7 @@ fn build_offline_tar(
             excluded += 1;
             continue;
         }
+        let text = paragraph::without(&rel, &text, &hidden.targets);
         let bytes = text.as_bytes();
         let mut header = tar::Header::new_gnu();
         header.set_size(bytes.len() as u64);
